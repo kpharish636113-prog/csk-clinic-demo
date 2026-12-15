@@ -7366,10 +7366,11 @@
     const row = input.closest('.rx-medication-row');
     const list = row.querySelector('.rx-medicine-autocomplete');
     const query = input.value.trim().toLowerCase();
-    const matches = data.medicines.filter((medicine) => medicine.active !== false &&
+    const catalog = getPrescriptionMedicineCatalog();
+    const matches = catalog.filter((medicine) =>
       [medicine.name, medicine.brand, medicine.manufacturer, medicine.category, medicine.productSize]
         .some((value) => String(value || '').toLowerCase().includes(query))
-    ).slice(0, 8);
+    ).slice(0, 30);
     if (!showAll && !query) {
       list.replaceChildren();
       list.classList.add('hidden');
@@ -7381,11 +7382,19 @@
     const favoriteIds = getDoctorFavoriteMedicineIds();
     list.innerHTML = matches.map((medicine, index) => `
       <div class="rx-medicine-suggestion">
-        <button type="button" role="option" aria-selected="false" id="${list.id}-option-${index}" data-rx-select-medicine="${escapeHtml(medicine.id)}">
+        <button type="button" role="option" aria-selected="false" id="${list.id}-option-${index}" ${medicine.id
+          ? `data-rx-select-medicine="${escapeHtml(medicine.id)}"`
+          : `data-rx-select-catalog="${escapeHtml(encodeURIComponent(medicine.catalogKey))}"`}>
           <b>${escapeHtml(medicine.name)}</b>
-          <small>${escapeHtml([medicine.brand, medicine.productSize, `Stock: ${Number(medicine.quantity || 0)}`].filter(Boolean).join(' · '))}</small>
+          <small>${escapeHtml([
+            medicine.brand,
+            medicine.productSize,
+            medicine.id ? `Stock: ${Number(medicine.quantity || 0)}` : 'Global catalog · Not in inventory',
+          ].filter(Boolean).join(' · '))}</small>
         </button>
-        <button type="button" class="rx-favorite-toggle" data-rx-favorite-medicine="${escapeHtml(medicine.id)}" aria-label="${favoriteIds.includes(medicine.id) ? 'Remove from' : 'Add to'} favourites">${favoriteIds.includes(medicine.id) ? '★' : '☆'}</button>
+        ${medicine.id
+          ? `<button type="button" class="rx-favorite-toggle" data-rx-favorite-medicine="${escapeHtml(medicine.id)}" aria-label="${favoriteIds.includes(medicine.id) ? 'Remove from' : 'Add to'} favourites">${favoriteIds.includes(medicine.id) ? '★' : '☆'}</button>`
+          : ''}
       </div>
     `).join('')
       || '<span class="rx-medicine-no-match">No matching active clinic medicines.</span>';
@@ -7405,18 +7414,50 @@
   }
 
   function selectPrescriptionMedicine(row, medicine) {
-    row.querySelector('[name="medicineId"]').value = medicine.id;
+    row.querySelector('[name="medicineId"]').value = medicine.id || '';
     const nameInput = row.querySelector('.rx-medicine-name [name="name"]');
     nameInput.value = medicine.name;
     nameInput.dataset.selectedName = medicine.name;
     ['genericName', 'brand', 'manufacturer', 'strength'].forEach((field) => {
       const input = row.querySelector(`[name="${field}"]`);
-      const value = field === 'genericName' ? medicine.name : field === 'strength' ? medicine.productSize : medicine[field];
+      const value = field === 'genericName'
+        ? medicine.name
+        : field === 'strength'
+          ? medicine.productSize
+          : medicine[field];
       input.value = value || '';
       input.readOnly = true;
     });
     closePrescriptionMedicineSuggestions(row);
     row.querySelector('[name="dosage"]').focus();
+  }
+
+  function getPrescriptionMedicineCatalog() {
+    const inventory = data.medicines
+      .filter((medicine) => medicine.active !== false)
+      .map((medicine) => ({ ...medicine, catalogKey: '' }));
+    const inventoryKeys = new Set(inventory.map((medicine) =>
+      `${String(medicine.name || '').trim().toLocaleLowerCase()}\u0000${String(medicine.productSize || '').trim().toLocaleLowerCase()}`
+    ));
+    const globalCatalog = (Array.isArray(window.CSKClinicMedicineRateImport)
+      ? window.CSKClinicMedicineRateImport
+      : []
+    ).filter((item) => {
+      const key = `${String(item.name || '').trim().toLocaleLowerCase()}\u0000${String(item.productSize || '').trim().toLocaleLowerCase()}`;
+      return !inventoryKeys.has(key);
+    }).map((item) => ({
+      id: '',
+      catalogKey: `${String(item.name || '').trim().toLocaleLowerCase()}\u0000${String(item.productSize || '').trim().toLocaleLowerCase()}`,
+      name: item.name,
+      brand: '',
+      manufacturer: '',
+      category: 'Global medicine catalog',
+      productSize: item.productSize,
+      quantity: null,
+      price: item.mrp,
+      isGlobalCatalog: true,
+    }));
+    return [...inventory, ...globalCatalog];
   }
 
   function addPrescriptionFluidRow(fluid = {}) {
@@ -12436,7 +12477,7 @@
     if (!row) return;
     if (input.matches('.rx-medicine-name [name="name"]')) {
       const medicineId = row.querySelector('[name="medicineId"]');
-      if (medicineId.value && input.value !== input.dataset.selectedName) {
+      if (input.dataset.selectedName && input.value !== input.dataset.selectedName) {
         medicineId.value = '';
         delete input.dataset.selectedName;
         ['genericName', 'brand', 'manufacturer', 'strength'].forEach((field) => {
@@ -13293,6 +13334,25 @@
       const medicine = data.medicines.find((item) => item.id === target.dataset.rxSelectMedicine && item.active !== false);
       if (!medicine) {
         showToast('That medicine is no longer available. Search and select it again.');
+        return;
+      }
+      selectPrescriptionMedicine(row, medicine);
+      return;
+    }
+    if (target.matches('[data-rx-select-catalog]')) {
+      const row = target.closest('.rx-medication-row');
+      let catalogKey = '';
+      try {
+        catalogKey = decodeURIComponent(target.dataset.rxSelectCatalog || '');
+      } catch (error) {
+        showToast('Unable to read that global medicine. Search again.');
+        return;
+      }
+      const medicine = getPrescriptionMedicineCatalog().find((item) =>
+        item.catalogKey === catalogKey && item.isGlobalCatalog
+      );
+      if (!medicine) {
+        showToast('That global medicine is no longer available. Search again.');
         return;
       }
       selectPrescriptionMedicine(row, medicine);
