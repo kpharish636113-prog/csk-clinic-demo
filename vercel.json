@@ -26,6 +26,10 @@
       "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
     },
     {
+      "source": "/prototype/patient-records.css",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
       "source": "/prototype/api-config.js",
       "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
     },
