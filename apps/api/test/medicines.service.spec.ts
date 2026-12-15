@@ -72,7 +72,10 @@ describe('MedicinesService rate-list import', () => {
           productSize: "1'S",
         }),
       },
-      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-id' }) },
+      auditLog: {
+        create: jest.fn().mockResolvedValue({ id: 'audit-id' }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     const prisma = {
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
@@ -98,15 +101,16 @@ describe('MedicinesService rate-list import', () => {
     expect(transaction.medicine.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ quantity: 0, purchasePrice: expect.anything(), sellingPrice: expect.anything() }),
     }));
-    expect(transaction.auditLog.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      data: expect.objectContaining({
+    expect(transaction.auditLog.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({
+        resourceId: '00000000-0000-4000-8000-000000000004',
         metadata: expect.objectContaining({
           sourceInvoiceRef: 'A000177 (21/04/2026)',
           sourceRateHistory: [{ rate: 23.5, invoiceRef: 'A000177 (21/04/2026)' }],
         }),
-      }),
-    }));
-    expect(transaction.auditLog.create).toHaveBeenCalledTimes(2);
+      })],
+    });
+    expect(transaction.auditLog.create).toHaveBeenCalledTimes(1);
     expect(prisma.$transaction).toHaveBeenCalledWith(
       expect.any(Function),
       expect.objectContaining({ timeout: 15_000 }),

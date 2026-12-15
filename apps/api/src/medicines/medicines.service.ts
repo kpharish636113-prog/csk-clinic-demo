@@ -143,6 +143,7 @@ export class MedicinesService {
         );
         const created: Array<{ id: string; name: string; productSize: string | null }> = [];
         const skipped: Array<{ name: string; productSize: string | null; reason: string }> = [];
+        const itemAuditLogs: Prisma.AuditLogCreateManyInput[] = [];
 
         for (const item of items) {
           const name = item.name.trim();
@@ -168,7 +169,7 @@ export class MedicinesService {
           created.push(medicine);
           existingKeys.add(key);
 
-          await writeAuditLog(transaction, {
+          itemAuditLogs.push({
             clinicId: user.clinicId,
             userId: user.sub,
             action: 'MEDICINE_CREATED',
@@ -185,6 +186,10 @@ export class MedicinesService {
               })),
             },
           });
+        }
+
+        if (itemAuditLogs.length) {
+          await transaction.auditLog.createMany({ data: itemAuditLogs });
         }
 
         await writeAuditLog(transaction, {
