@@ -11757,11 +11757,56 @@
     openModal('clinicServiceModal');
   }
 
+  function invoiceItemChoices() {
+    return [
+      { value: 'consultation', label: 'Consultation', searchText: 'consultation' },
+      ...data.clinicServices.filter((service) => service.active !== false).map((service) => ({
+        value: `service:${service.id}`,
+        label: `${service.name} · ${money(service.price)}`,
+        searchText: `${service.name} service`,
+      })),
+      ...data.medicines.filter((medicine) => medicine.active !== false).map((medicine) => ({
+        value: medicine.id,
+        label: `${medicine.name} · ${money(medicine.price)} · ${Number(medicine.quantity)} in stock`,
+        searchText: `${medicine.name} medicine`,
+      })),
+      ...data.consumables.filter((supply) => supply.active !== false).map((supply) => ({
+        value: `consumable:${supply.id}`,
+        label: `${supply.category} · ${supply.name} · ${money(supply.price)} · ${Number(supply.quantity)} in stock`,
+        searchText: `${supply.category} ${supply.name} supply`,
+      })),
+    ];
+  }
+
+  function setInvoiceLineChoice(row, value) {
+    const choice = invoiceItemChoices().find((entry) => entry.value === value);
+    const hiddenInput = row.querySelector('.line-product');
+    const searchInput = row.querySelector('.line-product-search');
+    hiddenInput.value = choice ? value : '';
+    searchInput.value = choice?.label || '';
+    hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function renderInvoiceLineChoices(row, query = '') {
+    const results = row.querySelector('.line-product-results');
+    const normalizedQuery = query.trim().toLocaleLowerCase();
+    const matches = invoiceItemChoices()
+      .filter((choice) => !normalizedQuery || choice.searchText.toLocaleLowerCase().includes(normalizedQuery))
+      .slice(0, 20);
+    results.innerHTML = matches.length
+      ? matches.map((choice) => `
+          <button type="button" class="line-product-option" data-choice="${escapeHtml(choice.value)}">
+            ${escapeHtml(choice.label)}
+          </button>
+        `).join('')
+      : '<div class="line-product-empty">No matching items</div>';
+    results.classList.remove('hidden');
+  }
+
   function addInvoiceLine(item = {}) {
     const row = document.createElement('div');
     row.className = 'invoice-line';
-    const options = ['<option value="">Select medicine, supply or service</option>', '<option value="consultation">Consultation</option>', ...data.clinicServices.filter((service) => service.active !== false).map((service) => `<option value="service:${escapeHtml(service.id)}">${escapeHtml(service.name)} · ${money(service.price)}</option>`), ...data.medicines.filter((medicine) => medicine.active !== false).map((medicine) => `<option value="${escapeHtml(medicine.id)}">${escapeHtml(medicine.name)} · ${money(medicine.price)} · ${Number(medicine.quantity)} in stock</option>`), ...data.consumables.filter((supply) => supply.active !== false).map((supply) => `<option value="consumable:${escapeHtml(supply.id)}">${escapeHtml(supply.category)} · ${escapeHtml(supply.name)} · ${money(supply.price)} · ${Number(supply.quantity)} in stock</option>`)].join('');
-    row.innerHTML = `<select class="line-product" aria-label="Invoice item">${options}</select><input class="line-qty" type="number" min="1" step="1" value="${Number(item.quantity) || 1}" aria-label="Quantity"><input class="line-price" type="number" min="0" step="0.01" value="${Number(item.price) || ''}" placeholder="Price" aria-label="Unit price"><span class="line-amount">${money(0)}</span><button type="button" class="remove-line" aria-label="Remove item">×</button>`;
+    row.innerHTML = `<div class="line-product-picker"><input class="line-product-search" type="text" placeholder="Search medicine, supply or service" autocomplete="off" aria-label="Search invoice item"><input type="hidden" class="line-product" value=""><div class="line-product-results hidden"></div></div><input class="line-qty" type="number" min="1" step="1" value="${Number(item.quantity) || 1}" aria-label="Quantity"><input class="line-price" type="number" min="0" step="0.01" value="${Number(item.price) || ''}" placeholder="Price" aria-label="Unit price"><span class="line-amount">${money(0)}</span><button type="button" class="remove-line" aria-label="Remove item">×</button>`;
     document.getElementById('invoiceLines').appendChild(row);
     if (item.prescriptionItemId) {
       row.dataset.prescriptionItemId = item.prescriptionItemId;
@@ -11775,13 +11820,35 @@
       row.dataset.prescriptionMedicationId = item.prescriptionMedicationId;
       row.dataset.prescriptionMedicineId = item.medicineId || '';
     }
-    if (item.medicineId) {
-      row.querySelector('.line-product').value = item.medicineId;
-      const medicine = data.medicines.find((entry) => entry.id === item.medicineId);
-      if (medicine) row.querySelector('.line-qty').max = String(medicine.quantity);
-    }
-    if (item.serviceId) row.querySelector('.line-product').value = `service:${item.serviceId}`;
-    if (item.name === 'Consultation') row.querySelector('.line-product').value = 'consultation';
+    const searchInput = row.querySelector('.line-product-search');
+    const results = row.querySelector('.line-product-results');
+    searchInput.addEventListener('focus', () => renderInvoiceLineChoices(row, searchInput.value));
+    searchInput.addEventListener('input', () => {
+      row.querySelector('.line-product').value = '';
+      renderInvoiceLineChoices(row, searchInput.value);
+      row.querySelector('.line-product').dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    searchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        const firstChoice = results.querySelector('[data-choice]');
+        if (firstChoice) {
+          event.preventDefault();
+          setInvoiceLineChoice(row, firstChoice.dataset.choice);
+          results.classList.add('hidden');
+        }
+      }
+      if (event.key === 'Escape') results.classList.add('hidden');
+    });
+    results.addEventListener('mousedown', (event) => {
+      const option = event.target.closest('[data-choice]');
+      if (!option) return;
+      event.preventDefault();
+      setInvoiceLineChoice(row, option.dataset.choice);
+      results.classList.add('hidden');
+    });
+    searchInput.addEventListener('blur', () => {
+      setTimeout(() => results.classList.add('hidden'), 120);
+    });
     row.querySelector('.line-product').addEventListener('change', () => {
       const selectedMedicineId = row.querySelector('.line-product').value;
       const medicine = data.medicines.find((entry) => entry.id === selectedMedicineId);
@@ -11801,10 +11868,17 @@
       if (consumable) row.querySelector('.line-qty').max = String(consumable.quantity);
       row.querySelector('.line-price').readOnly = Boolean(service);
       if (service) row.querySelector('.line-price').value = service.price;
-      if (row.querySelector('.line-product').value === 'consultation') row.querySelector('.line-price').value = '500';
+      if (row.querySelector('.line-product').value === 'consultation') row.querySelector('.line-price').value = '150';
       if (!row.querySelector('.line-product').value) row.querySelector('.line-price').value = '';
       calculateInvoice();
     });
+    if (item.medicineId) {
+      setInvoiceLineChoice(row, item.medicineId);
+      const medicine = data.medicines.find((entry) => entry.id === item.medicineId);
+      if (medicine) row.querySelector('.line-qty').max = String(medicine.quantity);
+    }
+    if (item.serviceId) setInvoiceLineChoice(row, `service:${item.serviceId}`);
+    if (item.name === 'Consultation') setInvoiceLineChoice(row, 'consultation');
     row.querySelectorAll('.line-qty,.line-price').forEach((input) => input.addEventListener('input', calculateInvoice));
     row.querySelector('.remove-line').addEventListener('click', () => { row.remove(); calculateInvoice(); });
     calculateInvoice();
@@ -11888,7 +11962,7 @@
     if (prescriptionItems.length) {
       prescriptionItems.forEach((item) => addInvoiceLine(item));
     } else {
-      addInvoiceLine({ name: 'Consultation', quantity: 1, price: 500 });
+      addInvoiceLine({ name: 'Consultation', quantity: 1, price: 150 });
     }
     if (shouldOpen) openModal('invoiceModal');
   }
