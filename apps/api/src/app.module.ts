@@ -11,6 +11,16 @@ import { PatientsModule } from './patients/patients.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { AdministrationModule } from './administration/administration.module';
 import { ConsumablesModule } from './consumables/consumables.module';
+import { ConsultationPrescriptionsModule } from './consultations/consultation-prescriptions.module';
+import { NursingModule } from './nursing/nursing.module';
+import { ProcurementModule } from './procurement/procurement.module';
+import { PharmacyOrdersModule } from './pharmacy-orders/pharmacy-orders.module';
+import { StaffModule } from './staff/staff.module';
+import { FinanceModule } from './finance/finance.module';
+import { AuditModule } from './audit/audit.module';
+import { LaboratoryModule } from './laboratory/laboratory.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
   imports: [
@@ -24,6 +34,16 @@ import { ConsumablesModule } from './consumables/consumables.module';
     BillingModule,
     AdministrationModule,
     ConsumablesModule,
+    ConsultationPrescriptionsModule,
+    NursingModule,
+    ProcurementModule,
+    PharmacyOrdersModule,
+    StaffModule,
+    FinanceModule,
+    AuditModule,
+    LaboratoryModule,
+    NotificationsModule,
+    ReportsModule,
   ],
   controllers: [HealthController],
   providers: [

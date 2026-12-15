@@ -75,7 +75,7 @@ export class ConsumablesController {
   }
 
   @Post(':id/stock')
-  @Roles(...INVENTORY_MANAGERS, UserRole.NURSE)
+  @Roles(...INVENTORY_MANAGERS)
   adjustStock(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,

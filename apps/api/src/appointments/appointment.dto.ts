@@ -1,4 +1,9 @@
-import { AppointmentStatus } from '@prisma/client';
+import {
+  AppointmentStatus,
+  EncounterType,
+  QueueTokenPriority,
+  QueueTokenStatus,
+} from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsDateString,
@@ -10,7 +15,9 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { CreatePatientVitalsDto } from '../patients/patient-vitals.dto';
 
 export class CreateSlotDto {
   @IsUUID()
@@ -45,6 +52,56 @@ export class CreateAppointmentDto {
   @IsString()
   @MaxLength(1000)
   reason?: string;
+}
+
+export class CreateCheckInDto {
+  @IsUUID()
+  patientId!: string;
+
+  @IsUUID()
+  doctorId!: string;
+
+  @IsOptional()
+  @IsUUID()
+  appointmentId?: string;
+
+  @IsOptional()
+  @IsEnum(EncounterType)
+  encounterType?: EncounterType;
+
+  @IsOptional()
+  @IsEnum(QueueTokenPriority)
+  priority?: QueueTokenPriority;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  department?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CreatePatientVitalsDto)
+  vitals?: CreatePatientVitalsDto;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  reason?: string;
+}
+
+export class ListQueueQueryDto {
+  @IsOptional()
+  @IsDateString()
+  date?: string;
+
+  @IsOptional()
+  @IsUUID()
+  doctorId?: string;
+}
+
+export class UpdateQueueStatusDto {
+  @IsEnum(QueueTokenStatus)
+  status!: QueueTokenStatus;
 }
 
 export class ListAppointmentsQueryDto {

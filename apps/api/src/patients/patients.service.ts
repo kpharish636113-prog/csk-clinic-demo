@@ -1,12 +1,14 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConsumableStockMovementType, Gender, Prisma } from '@prisma/client';
-import { randomInt } from 'node:crypto';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { writeAuditLog } from '../audit/audit-log.utils';
 import { PrismaService } from '../prisma/prisma.service';
+import { patientCodeFromOrdinal, patientCodeToOrdinal } from './patient-id.utils';
+import { assignedPatientScope } from './patient-access.utils';
 import {
   CreatePatientDto,
   ListPatientsQueryDto,
+  PatientDashboardStatsQueryDto,
   SavePatientDraftDto,
   UpdatePatientDto,
 } from './patient.dto';
@@ -18,6 +20,7 @@ export class PatientsService {
   async list(user: AuthenticatedUser, query: ListPatientsQueryDto) {
     const where: Prisma.PatientWhereInput = {
       clinicId: user.clinicId,
+      ...assignedPatientScope(user),
       ...(query.status ? { status: query.status } : {}),
       ...(query.search
         ? {
@@ -59,10 +62,47 @@ export class PatientsService {
     });
   }
 
+  async dashboardStats(user: AuthenticatedUser, query: PatientDashboardStatsQueryDto) {
+    const date = query.date
+      ? new Date(`${query.date}T00:00:00.000Z`)
+      : new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
+    const nextDate = new Date(date);
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    const monthStart = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+    const nextMonth = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
+
+    return this.prisma.$transaction(async (transaction) => {
+      const [totalPatients, newPatientsThisMonth, seenPatients] = await Promise.all([
+        transaction.patient.count({ where: { clinicId: user.clinicId } }),
+        transaction.patient.count({
+          where: { clinicId: user.clinicId, createdAt: { gte: monthStart, lt: nextMonth } },
+        }),
+        transaction.patientEncounter.findMany({
+          where: { clinicId: user.clinicId, visitDate: { gte: date, lt: nextDate } },
+          select: { patientId: true },
+          distinct: ['patientId'],
+        }),
+      ]);
+      await writeAuditLog(transaction, {
+        clinicId: user.clinicId,
+        userId: user.sub,
+        action: 'PATIENT_DASHBOARD_STATS_VIEWED',
+        resource: 'patient',
+        metadata: { date: query.date || date.toISOString().slice(0, 10) },
+      });
+
+      return {
+        totalPatients,
+        newPatientsThisMonth,
+        patientsSeenToday: seenPatients.length,
+      };
+    });
+  }
+
   async listConsumableUsages(user: AuthenticatedUser, id: string) {
     return this.prisma.$transaction(async (transaction) => {
       const patient = await transaction.patient.findFirst({
-        where: { id, clinicId: user.clinicId },
+        where: { id, clinicId: user.clinicId, ...assignedPatientScope(user) },
         select: { id: true },
       });
       if (!patient) throw new NotFoundException('Patient not found.');
@@ -91,7 +131,8 @@ export class PatientsService {
   async getById(user: AuthenticatedUser, id: string) {
     return this.prisma.$transaction(async (transaction) => {
       const patient = await transaction.patient.findFirst({
-        where: { id, clinicId: user.clinicId },
+        where: { id, clinicId: user.clinicId, ...assignedPatientScope(user) },
+        include: { registeredBy: { select: { id: true, email: true, role: true } } },
       });
       if (!patient) {
         throw new NotFoundException('Patient not found.');
@@ -190,29 +231,78 @@ export class PatientsService {
   }
 
   async create(user: AuthenticatedUser, input: CreatePatientDto) {
-    const patientCode = await this.generatePatientCode(user.clinicId);
+    this.validatePatientDateOfBirth(input.dateOfBirth);
     return this.prisma.$transaction(async (transaction) => {
+      const normalizedMobile = input.mobile.replace(/\D/g, '').slice(-10);
+      const duplicateMatches = await transaction.patient.findMany({
+        where: {
+          clinicId: user.clinicId,
+          status: 'ACTIVE',
+          OR: [
+            { mobile: { contains: normalizedMobile } },
+            ...(input.dateOfBirth
+              ? [{
+                  fullName: { equals: input.fullName.trim(), mode: 'insensitive' as const },
+                  dateOfBirth: new Date(input.dateOfBirth),
+                }]
+              : []),
+          ],
+        },
+        select: { id: true },
+        take: 1,
+      });
+      if (duplicateMatches.length > 0 && input.duplicateConfirmed !== true) {
+        throw new ConflictException('A possible duplicate patient exists. Verify the patient record before continuing.');
+      }
+
+      const currentSequence = await transaction.patientIdSequence.findUnique({
+        where: { clinicId: user.clinicId },
+        select: { lastOrdinal: true },
+      });
+      const existingLastOrdinal = currentSequence?.lastOrdinal
+        ?? await this.findHighestExistingPatientOrdinal(transaction, user.clinicId);
+      const [sequence] = await transaction.$queryRaw<Array<{ lastOrdinal: bigint }>>(Prisma.sql`
+        INSERT INTO "PatientIdSequence" ("clinicId", "lastOrdinal")
+        VALUES (${user.clinicId}::uuid, ${existingLastOrdinal + 1n})
+        ON CONFLICT ("clinicId") DO UPDATE
+        SET "lastOrdinal" = GREATEST("PatientIdSequence"."lastOrdinal", ${existingLastOrdinal}) + 1
+        RETURNING "lastOrdinal"
+      `);
+      if (!sequence) throw new Error('Could not allocate a patient identifier.');
+      const patientCode = patientCodeFromOrdinal(sequence.lastOrdinal);
       const patient = await transaction.patient.create({
         data: {
           clinicId: user.clinicId,
+          registeredById: user.sub,
           patientCode,
           fullName: input.fullName.trim(),
           dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null,
+          ageAtRegistration: input.dateOfBirth ? null : input.ageAtRegistration ?? null,
           gender: input.gender ?? Gender.UNSPECIFIED,
           mobile: input.mobile.trim(),
           email: input.email?.trim().toLowerCase() || null,
           address: input.address?.trim(),
+          city: input.city?.trim() || null,
+          state: input.state?.trim() || null,
+          postalCode: input.postalCode?.trim() || null,
+          relationToAccount: input.relationToAccount?.trim() || null,
           emergencyContact: input.emergencyContact?.trim(),
+          emergencyContactName: input.emergencyContactName?.trim() || null,
+          emergencyContactRelationship: input.emergencyContactRelationship?.trim() || null,
+          emergencyPhone: input.emergencyPhone?.trim() || null,
           occupation: input.occupation?.trim(),
           maritalStatus: input.maritalStatus?.trim(),
           preferredLanguage: input.preferredLanguage?.trim(),
           insuranceProvider: input.insuranceProvider?.trim(),
           insuranceNumber: input.insuranceNumber?.trim(),
+          insuranceSumInsured: input.insuranceSumInsured ?? null,
+          profilePhotoDataUrl: input.profilePhotoDataUrl || null,
           bloodGroup: input.bloodGroup?.trim(),
           allergies: input.allergies?.trim(),
           medicalHistory: input.medicalHistory?.trim(),
           surgicalHistory: input.surgicalHistory?.trim(),
           familyHistory: input.familyHistory?.trim(),
+          personalHistoryText: input.personalHistoryText?.trim(),
           currentMedications: input.currentMedications?.trim(),
         },
       });
@@ -227,11 +317,23 @@ export class PatientsService {
     });
   }
 
+  async previewNextPatientCode(user: AuthenticatedUser) {
+    return this.prisma.$transaction(async (transaction) => {
+      const sequence = await transaction.patientIdSequence.findUnique({
+        where: { clinicId: user.clinicId },
+        select: { lastOrdinal: true },
+      });
+      const lastOrdinal = sequence?.lastOrdinal
+        ?? await this.findHighestExistingPatientOrdinal(transaction, user.clinicId);
+      return { patientCode: patientCodeFromOrdinal(lastOrdinal + 1n) };
+    });
+  }
+
   async update(user: AuthenticatedUser, id: string, input: UpdatePatientDto) {
+    this.validatePatientDateOfBirth(input.dateOfBirth);
     return this.prisma.$transaction(async (transaction) => {
       const existing = await transaction.patient.findFirst({
         where: { id, clinicId: user.clinicId },
-        select: { id: true },
       });
       if (!existing) {
         throw new NotFoundException('Patient not found.');
@@ -242,14 +344,35 @@ export class PatientsService {
         data: {
           ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
           ...(input.dateOfBirth !== undefined
-            ? { dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null }
+            ? {
+                dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null,
+                ageAtRegistration: input.dateOfBirth ? null : input.ageAtRegistration ?? null,
+              }
+            : {}),
+          ...(input.dateOfBirth === undefined && input.ageAtRegistration !== undefined
+            ? { ageAtRegistration: existing.dateOfBirth ? null : input.ageAtRegistration }
             : {}),
           ...(input.gender !== undefined ? { gender: input.gender } : {}),
           ...(input.mobile !== undefined ? { mobile: input.mobile.trim() } : {}),
           ...(input.email !== undefined ? { email: input.email?.trim().toLowerCase() || null } : {}),
           ...(input.address !== undefined ? { address: input.address.trim() } : {}),
+          ...(input.city !== undefined ? { city: input.city.trim() || null } : {}),
+          ...(input.state !== undefined ? { state: input.state.trim() || null } : {}),
+          ...(input.postalCode !== undefined ? { postalCode: input.postalCode.trim() || null } : {}),
+          ...(input.relationToAccount !== undefined
+            ? { relationToAccount: input.relationToAccount.trim() || null }
+            : {}),
           ...(input.emergencyContact !== undefined
             ? { emergencyContact: input.emergencyContact.trim() }
+            : {}),
+          ...(input.emergencyContactName !== undefined
+            ? { emergencyContactName: input.emergencyContactName.trim() || null }
+            : {}),
+          ...(input.emergencyContactRelationship !== undefined
+            ? { emergencyContactRelationship: input.emergencyContactRelationship.trim() || null }
+            : {}),
+          ...(input.emergencyPhone !== undefined
+            ? { emergencyPhone: input.emergencyPhone?.trim() || null }
             : {}),
           ...(input.occupation !== undefined ? { occupation: input.occupation.trim() } : {}),
           ...(input.maritalStatus !== undefined ? { maritalStatus: input.maritalStatus.trim() } : {}),
@@ -262,6 +385,12 @@ export class PatientsService {
           ...(input.insuranceNumber !== undefined
             ? { insuranceNumber: input.insuranceNumber.trim() }
             : {}),
+          ...(input.insuranceSumInsured !== undefined
+            ? { insuranceSumInsured: input.insuranceSumInsured }
+            : {}),
+          ...(input.profilePhotoDataUrl !== undefined
+            ? { profilePhotoDataUrl: input.profilePhotoDataUrl || null }
+            : {}),
           ...(input.bloodGroup !== undefined ? { bloodGroup: input.bloodGroup.trim() } : {}),
           ...(input.allergies !== undefined ? { allergies: input.allergies.trim() } : {}),
           ...(input.medicalHistory !== undefined
@@ -272,6 +401,9 @@ export class PatientsService {
             : {}),
           ...(input.familyHistory !== undefined
             ? { familyHistory: input.familyHistory.trim() }
+            : {}),
+          ...(input.personalHistoryText !== undefined
+            ? { personalHistoryText: input.personalHistoryText.trim() }
             : {}),
           ...(input.currentMedications !== undefined
             ? { currentMedications: input.currentMedications.trim() }
@@ -286,24 +418,45 @@ export class PatientsService {
         resource: 'patient',
         resourceId: id,
         metadata: { fields: Object.keys(input) },
+        changeDetails: Object.entries(input)
+          .filter(([, value]) => value !== undefined)
+          .map(([fieldName, value]) => ({
+            recordType: 'patient',
+            recordId: id,
+            fieldName,
+            previousValue: existing[fieldName as keyof typeof existing] as unknown as Prisma.InputJsonValue,
+            newValue: value as unknown as Prisma.InputJsonValue,
+          })),
       });
       return patient;
     });
   }
 
-  private async generatePatientCode(clinicId: string): Promise<string> {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const code = `CSK-${new Date().getFullYear()}-${randomInt(100000, 1000000)}`;
-      const exists = await this.prisma.patient.findUnique({
-        where: { clinicId_patientCode: { clinicId, patientCode: code } },
-        select: { id: true },
-      });
-      if (!exists) {
-        return code;
-      }
-    }
+  private async findHighestExistingPatientOrdinal(
+    transaction: Prisma.TransactionClient,
+    clinicId: string,
+  ): Promise<bigint> {
+    const patients = await transaction.patient.findMany({
+      where: { clinicId },
+      select: { patientCode: true },
+    });
+    return patients.reduce(
+      (highest, patient) => {
+        const ordinal = patientCodeToOrdinal(patient.patientCode);
+        return ordinal > highest ? ordinal : highest;
+      },
+      0n,
+    );
+  }
 
-    throw new Error('Could not generate a unique patient identifier.');
+  private validatePatientDateOfBirth(dateOfBirth?: string | null) {
+    if (!dateOfBirth) return;
+    const birthDate = new Date(`${dateOfBirth}T00:00:00.000Z`);
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    if (birthDate > today) {
+      throw new BadRequestException('Date of birth cannot be in the future.');
+    }
   }
 
   private cleanDraftPayload(input: SavePatientDraftDto): Prisma.InputJsonObject {
@@ -319,12 +472,38 @@ export class PatientsService {
     patientCode: true,
     fullName: true,
     dateOfBirth: true,
+    ageAtRegistration: true,
     gender: true,
     mobile: true,
     email: true,
     bloodGroup: true,
+    city: true,
+    state: true,
+    postalCode: true,
+    profilePhotoDataUrl: true,
+    relationToAccount: true,
+    emergencyContact: true,
+    emergencyContactName: true,
+    emergencyContactRelationship: true,
+    emergencyPhone: true,
+    insuranceProvider: true,
+    insuranceNumber: true,
+    insuranceSumInsured: true,
+    address: true,
+    allergies: true,
+    medicalHistory: true,
+    personalHistoryText: true,
+    currentMedications: true,
+    occupation: true,
+    maritalStatus: true,
     status: true,
+    registeredBy: { select: { id: true, email: true, role: true } },
     createdAt: true,
     updatedAt: true,
+    encounters: {
+      select: { visitDate: true },
+      orderBy: { visitDate: 'desc' },
+      take: 1,
+    },
   } satisfies Prisma.PatientSelect;
 }

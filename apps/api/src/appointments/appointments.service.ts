@@ -11,6 +11,7 @@ import {
   AppointmentStatus,
   AppointmentSlotStatus,
   EncounterType,
+  NotificationPriority,
   PatientVisitType,
   Prisma,
   QueueTokenPriority,
@@ -109,9 +110,20 @@ export class AppointmentsService {
     private readonly config?: ConfigService,
   ) {}
 
+  private activeDoctorWhere(clinicId: string): Prisma.UserWhereInput {
+    return {
+      clinicId,
+      active: true,
+      OR: [
+        { role: UserRole.DOCTOR },
+        { roleAssignments: { some: { clinicId, role: UserRole.DOCTOR } } },
+      ],
+    };
+  }
+
   listDoctors(clinicId: string) {
     return this.prisma.user.findMany({
-      where: { clinicId, role: UserRole.DOCTOR, active: true },
+      where: this.activeDoctorWhere(clinicId),
       orderBy: { email: 'asc' },
       select: { id: true, email: true },
     });
@@ -157,7 +169,7 @@ export class AppointmentsService {
     }
 
     const doctor = await this.prisma.user.findFirst({
-      where: { id: input.doctorId, clinicId: user.clinicId, role: UserRole.DOCTOR, active: true },
+      where: { id: input.doctorId, ...this.activeDoctorWhere(user.clinicId) },
       select: { id: true },
     });
     if (!doctor) {
@@ -257,7 +269,7 @@ export class AppointmentsService {
   }
 
   async listQueue(user: AuthenticatedUser, query: ListQueueQueryDto) {
-    const queueDate = this.resolveQueueDate(query.date);
+    const queueDate = await this.resolveQueueDate(query.date, user.clinicId);
     return this.prisma.$transaction(async (transaction) => {
       const where: Prisma.QueueTokenWhereInput = {
         clinicId: user.clinicId,
@@ -286,7 +298,7 @@ export class AppointmentsService {
   }
 
   async getDashboard(user: AuthenticatedUser) {
-    const today = this.currentQueueDate();
+    const today = await this.currentQueueDate(user.clinicId);
     const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
     const sixMonthsAgo = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 5, 1));
     const doctorScope = user.role === UserRole.DOCTOR ? { doctorId: user.sub } : {};
@@ -529,6 +541,7 @@ export class AppointmentsService {
       throw new ForbiddenException('Doctors can only check in patients to their own queue.');
     }
     const vitalsData = input.vitals ? normalizePatientVitals(input.vitals) : null;
+    const queueDate = await this.currentQueueDate(user.clinicId);
 
     try {
       return await this.prisma.$transaction(
@@ -545,11 +558,13 @@ export class AppointmentsService {
           const doctor = await transaction.user.findFirst({
             where: {
               id: input.doctorId,
-              clinicId: user.clinicId,
-              role: UserRole.DOCTOR,
-              active: true,
+              ...this.activeDoctorWhere(user.clinicId),
             },
-            select: { id: true, email: true },
+            select: {
+              id: true,
+              email: true,
+              staffProfile: { select: { firstName: true, lastName: true } },
+            },
           });
           if (!doctor) throw new NotFoundException('Active doctor not found in this clinic.');
 
@@ -571,7 +586,6 @@ export class AppointmentsService {
             appointmentReason = appointment.reason || '';
           }
 
-          const queueDate = this.currentQueueDate();
           const activeQueueEntry = await transaction.queueToken.findFirst({
             where: {
               clinicId: user.clinicId,
@@ -640,6 +654,19 @@ export class AppointmentsService {
             },
             select: { id: true },
           });
+          await transaction.notification.create({
+            data: {
+              clinicId: user.clinicId,
+              userId: doctor.id,
+              type: 'PATIENT_CHECKED_IN',
+              title: 'Patient checked in',
+              message: `Queue token T${sequence.lastTokenNumber} is waiting in your queue.`,
+              priority: NotificationPriority.NORMAL,
+              resourceType: 'queue_token',
+              resourceId: queueToken.id,
+              dedupeKey: `patient-checked-in:${queueToken.id}`,
+            },
+          });
           const encounter = await transaction.patientEncounter.create({
             data: {
               clinicId: user.clinicId,
@@ -648,7 +675,12 @@ export class AppointmentsService {
               queueTokenId: queueToken.id,
               encounterType: input.encounterType ?? EncounterType.OPD,
               visitDate: queueDate,
-              doctorName: doctor.email,
+              doctorName: doctor.staffProfile
+                ? `Dr. ${[
+                    doctor.staffProfile.firstName,
+                    doctor.staffProfile.lastName,
+                  ].filter(Boolean).join(' ')}`
+                : doctor.email,
             },
             select: { id: true },
           });
@@ -1076,13 +1108,28 @@ export class AppointmentsService {
     }
   }
 
-  private currentQueueDate() {
-    const now = new Date();
-    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  private async currentQueueDate(clinicId: string) {
+    const clinic = await this.prisma.clinic.findUnique({
+      where: { id: clinicId },
+      select: { timezone: true },
+    });
+    if (!clinic) throw new NotFoundException('Clinic not found.');
+    const dateParts = new Intl.DateTimeFormat('en-US', {
+      timeZone: clinic.timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const part = (type: Intl.DateTimeFormatPartTypes) =>
+      dateParts.find((entry) => entry.type === type)?.value;
+    const year = Number(part('year'));
+    const month = Number(part('month'));
+    const day = Number(part('day'));
+    return new Date(Date.UTC(year, month - 1, day));
   }
 
-  private resolveQueueDate(value?: string) {
-    if (!value) return this.currentQueueDate();
+  private async resolveQueueDate(value: string | undefined, clinicId: string) {
+    if (!value) return this.currentQueueDate(clinicId);
     const datePart = value.slice(0, 10);
     const queueDate = new Date(`${datePart}T00:00:00.000Z`);
     if (!Number.isFinite(queueDate.getTime()) || queueDate.toISOString().slice(0, 10) !== datePart) {

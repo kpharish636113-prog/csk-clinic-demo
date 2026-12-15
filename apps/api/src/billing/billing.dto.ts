@@ -1,16 +1,18 @@
 import { InvoiceTemplate, PaymentMethod } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsDateString,
   IsEnum,
+  IsBoolean,
   IsInt,
   IsNumber,
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -32,9 +34,23 @@ export class CreateInvoiceItemDto {
 
   @IsOptional()
   @IsUUID()
+  serviceId?: string;
+
+  @IsOptional()
+  @IsUUID()
   prescriptionItemId?: string;
 
-  @ValidateIf((item: CreateInvoiceItemDto) => !item.medicineId && !item.consumableId && !item.prescriptionItemId)
+  @IsOptional()
+  @IsUUID()
+  prescriptionMedicationId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  nursingOrderId?: string;
+
+  @ValidateIf((item: CreateInvoiceItemDto) =>
+    !item.medicineId && !item.consumableId && !item.serviceId &&
+    !item.prescriptionItemId && !item.prescriptionMedicationId && !item.nursingOrderId)
   @IsString()
   @MinLength(1)
   @MaxLength(160)
@@ -46,12 +62,60 @@ export class CreateInvoiceItemDto {
   @Max(2147483647)
   quantity!: number;
 
-  @ValidateIf((item: CreateInvoiceItemDto) => !item.medicineId && !item.prescriptionItemId)
+  @ValidateIf((item: CreateInvoiceItemDto) =>
+    !item.medicineId && !item.serviceId && !item.prescriptionItemId &&
+    !item.prescriptionMedicationId && !item.nursingOrderId)
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(MAX_AMOUNT)
   unitPrice?: number;
+}
+
+export class ListClinicServicesQueryDto {
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value)
+  @IsBoolean()
+  active?: boolean;
+}
+
+export class CreateClinicServiceDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim().toUpperCase() : value)
+  @IsString()
+  @Matches(/^[A-Z0-9][A-Z0-9_-]{1,39}$/)
+  code!: string;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name!: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  price!: number;
+}
+
+export class UpdateClinicServiceDto {
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  price?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
 }
 
 export class CreateInvoicePaymentDto {
@@ -72,6 +136,66 @@ export class CreateInvoicePaymentDto {
   @IsOptional()
   @IsDateString()
   paidAt?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
+}
+
+export class VoidInvoiceDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason!: string;
+}
+
+export class GenerateVisitInvoiceDto {
+  @IsOptional()
+  @IsEnum(InvoiceTemplate)
+  template: InvoiceTemplate = InvoiceTemplate.PROFESSIONAL;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(MAX_AMOUNT)
+  discount = 0;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  taxRate = 0;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+}
+
+export class RefundInvoiceDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(MAX_AMOUNT)
+  amount!: number;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason!: string;
+
+  @IsEnum(PaymentMethod)
+  method!: PaymentMethod;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  reference?: string;
 }
 
 export class CreateInvoiceDto {

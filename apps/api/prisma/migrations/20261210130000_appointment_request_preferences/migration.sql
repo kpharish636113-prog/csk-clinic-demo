@@ -1,0 +1,2 @@
+-- The public appointment-request feature was removed before deployment.
+-- Keep this migration as a no-op so Prisma can continue to the active migrations.

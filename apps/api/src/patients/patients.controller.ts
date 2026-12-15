@@ -25,10 +25,16 @@ import {
 import {
   CreatePatientDto,
   ListPatientsQueryDto,
+  PatientDashboardStatsQueryDto,
   SavePatientDraftDto,
   UpdatePatientDto,
 } from './patient.dto';
+import { CreatePatientVitalsDto } from './patient-vitals.dto';
+import { PatientVitalsService } from './patient-vitals.service';
+import { CreatePatientReportDto } from './patient-report.dto';
+import { CreatePatientEncounterDto, UpdatePatientEncounterDto } from './patient-encounter.dto';
 import { PatientsService } from './patients.service';
+import { PatientIntakeService } from './patient-intake.service';
 
 const CLINIC_STAFF = [
   UserRole.SUPER_ADMIN,
@@ -37,6 +43,7 @@ const CLINIC_STAFF = [
   UserRole.RECEPTIONIST,
   UserRole.DOCTOR,
   UserRole.NURSE,
+  UserRole.PHARMACIST,
 ];
 
 const PATIENT_MANAGERS = [
@@ -55,6 +62,24 @@ const CLINICAL_RECORD_ROLES = [
   UserRole.NURSE,
 ];
 
+const PRESCRIPTION_READER_ROLES = [...CLINICAL_RECORD_ROLES, UserRole.PHARMACIST];
+
+const CLINICAL_RECORD_WRITERS = [
+  UserRole.SUPER_ADMIN,
+  UserRole.CLINIC_OWNER,
+  UserRole.CLINIC_ADMIN,
+  UserRole.DOCTOR,
+];
+
+const VITALS_ROLES = [
+  UserRole.SUPER_ADMIN,
+  UserRole.CLINIC_OWNER,
+  UserRole.CLINIC_ADMIN,
+  UserRole.RECEPTIONIST,
+  UserRole.DOCTOR,
+  UserRole.NURSE,
+];
+
 @Controller('patients')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(...CLINIC_STAFF)
@@ -63,11 +88,33 @@ export class PatientsController {
     private readonly patients: PatientsService,
     private readonly encounters: PatientEncountersService,
     private readonly externalMedicalRecords: ExternalMedicalRecordsService,
+    private readonly vitals: PatientVitalsService,
+    private readonly intake: PatientIntakeService,
   ) {}
 
   @Get()
   list(@CurrentUser() user: AuthenticatedUser, @Query() query: ListPatientsQueryDto) {
     return this.patients.list(user, query);
+  }
+
+  @Get('dashboard-stats')
+  dashboardStats(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: PatientDashboardStatsQueryDto,
+  ) {
+    return this.patients.dashboardStats(user, query);
+  }
+
+  @Get('prescriptions')
+  @Roles(...PRESCRIPTION_READER_ROLES)
+  listPrescriptions(@CurrentUser() user: AuthenticatedUser) {
+    return this.encounters.listPrescriptions(user);
+  }
+
+  @Get('next-id')
+  @Roles(...PATIENT_MANAGERS)
+  previewNextId(@CurrentUser() user: AuthenticatedUser) {
+    return this.patients.previewNextPatientCode(user);
   }
 
   @Get('drafts')
@@ -101,12 +148,88 @@ export class PatientsController {
     return this.patients.deleteDraft(user, id);
   }
 
+  @Get('intake-submissions')
+  @Roles(...PATIENT_MANAGERS)
+  listIntakeSubmissions(@CurrentUser() user: AuthenticatedUser) {
+    return this.intake.list(user);
+  }
+
+  @Post('intake-submissions/:id/convert')
+  @Roles(...PATIENT_MANAGERS)
+  convertIntakeSubmission(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.intake.convertToDraft(user, id);
+  }
+
+  @Delete('intake-submissions/:id')
+  @Roles(...PATIENT_MANAGERS)
+  discardIntakeSubmission(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.intake.discard(user, id);
+  }
+
   @Get(':id')
   getById(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     return this.patients.getById(user, id);
+  }
+
+  @Get(':id/vitals')
+  @Roles(...VITALS_ROLES)
+  listVitals(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.vitals.list(user, id);
+  }
+
+  @Post(':id/records/:encounterId/vitals')
+  @Roles(...VITALS_ROLES)
+  createVitals(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('encounterId', new ParseUUIDPipe()) encounterId: string,
+    @Body() body: CreatePatientVitalsDto,
+  ) {
+    return this.vitals.create(user, id, encounterId, body);
+  }
+
+  @Post(':id/records/:encounterId/reports')
+  @Roles(...CLINICAL_RECORD_ROLES)
+  createReport(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('encounterId', new ParseUUIDPipe()) encounterId: string,
+    @Body() body: CreatePatientReportDto,
+  ) {
+    return this.encounters.createReport(user, id, encounterId, body);
+  }
+
+  @Post(':id/records')
+  @Roles(...CLINICAL_RECORD_WRITERS)
+  createEncounter(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: CreatePatientEncounterDto,
+  ) {
+    return this.encounters.createEncounter(user, id, body);
+  }
+
+  @Patch(':id/records/:encounterId')
+  @Roles(...CLINICAL_RECORD_WRITERS)
+  updateEncounter(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('encounterId', new ParseUUIDPipe()) encounterId: string,
+    @Body() body: UpdatePatientEncounterDto,
+  ) {
+    return this.encounters.updateEncounter(user, id, encounterId, body);
   }
 
   @Post()

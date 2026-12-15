@@ -6,16 +6,27 @@ import {
 } from '@nestjs/common';
 import {
   ConsumableStockMovementType,
+  FinanceEntryCategory,
+  FinanceEntryStatus,
+  FinanceEntryType,
+  MedicationAdministrationStatus,
   MedicineStockMovementType,
   Prisma,
 } from '@prisma/client';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { writeAuditLog } from '../audit/audit-log.utils';
+import { dateInTimezone, ensureClinicReceiptsAccount } from '../finance/finance.utils';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  CreateClinicServiceDto,
   CreateInvoiceDto,
   CreateInvoicePaymentDto,
+  GenerateVisitInvoiceDto,
+  ListClinicServicesQueryDto,
   ListInvoicesQueryDto,
+  RefundInvoiceDto,
+  UpdateClinicServiceDto,
+  VoidInvoiceDto,
 } from './billing.dto';
 
 const INVOICE_INCLUDE = {
@@ -34,6 +45,7 @@ const INVOICE_INCLUDE = {
   },
   items: { orderBy: { createdAt: 'asc' as const } },
   payments: { orderBy: { paidAt: 'asc' as const } },
+  refunds: { select: { amount: true, status: true } },
 } satisfies Prisma.InvoiceInclude;
 
 type InvoiceWithDetails = Prisma.InvoiceGetPayload<{ include: typeof INVOICE_INCLUDE }>;
@@ -42,6 +54,91 @@ type BillingTransaction = Prisma.TransactionClient;
 @Injectable()
 export class BillingService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async listServices(user: AuthenticatedUser, query: ListClinicServicesQueryDto) {
+    const items = await this.prisma.clinicService.findMany({
+      where: {
+        clinicId: user.clinicId,
+        ...(query.active !== undefined ? { active: query.active } : {}),
+      },
+      orderBy: [{ active: 'desc' }, { name: 'asc' }],
+    });
+    await this.prisma.$transaction(async (transaction) => {
+      await writeAuditLog(transaction, {
+        clinicId: user.clinicId,
+        userId: user.sub,
+        action: 'CLINIC_SERVICES_VIEWED',
+        resource: 'clinic_service',
+        metadata: { resultCount: items.length },
+      });
+    });
+    return items;
+  }
+
+  async createService(user: AuthenticatedUser, input: CreateClinicServiceDto) {
+    const name = input.name.trim();
+    const code = input.code.trim().toUpperCase();
+    if (!name || !code) throw new BadRequestException('Service name and code are required.');
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const service = await transaction.clinicService.create({
+          data: {
+            clinicId: user.clinicId,
+            code,
+            name,
+            price: this.decimal(input.price),
+          },
+        });
+        await writeAuditLog(transaction, {
+          clinicId: user.clinicId,
+          userId: user.sub,
+          action: 'CLINIC_SERVICE_CREATED',
+          resource: 'clinic_service',
+          resourceId: service.id,
+          metadata: { code, name, price: service.price.toString() },
+        });
+        return service;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('A service with this code already exists.');
+      }
+      throw error;
+    }
+  }
+
+  async updateService(user: AuthenticatedUser, id: string, input: UpdateClinicServiceDto) {
+    if (!Object.keys(input).length) {
+      throw new BadRequestException('Provide a service name, price, or active status to update.');
+    }
+    if (input.name !== undefined && !input.name.trim()) {
+      throw new BadRequestException('Service name cannot be empty.');
+    }
+    return this.prisma.$transaction(async (transaction) => {
+      const existing = await transaction.clinicService.findFirst({
+        where: { id, clinicId: user.clinicId },
+        select: { id: true },
+      });
+      if (!existing) throw new NotFoundException('Clinic service not found.');
+      const service = await transaction.clinicService.update({
+        where: { id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+          ...(input.price !== undefined ? { price: this.decimal(input.price) } : {}),
+          ...(input.active !== undefined ? { active: input.active } : {}),
+        },
+      });
+      await writeAuditLog(transaction, {
+        clinicId: user.clinicId,
+        userId: user.sub,
+        action: input.active === false ? 'CLINIC_SERVICE_DEACTIVATED' : 'CLINIC_SERVICE_UPDATED',
+        resource: 'clinic_service',
+        resourceId: id,
+        metadata: { fields: Object.keys(input) },
+      });
+      return service;
+    });
+  }
 
   async listInvoices(user: AuthenticatedUser, query: ListInvoicesQueryDto) {
     if (query.page < 1 || query.limit < 1 || query.limit > 100) {
@@ -119,73 +216,255 @@ export class BillingService {
     });
   }
 
-  async createInvoice(user: AuthenticatedUser, input: CreateInvoiceDto) {
+  async createInvoice(
+    user: AuthenticatedUser,
+    input: CreateInvoiceDto,
+  ) {
+    return this.createInvoiceInternal(user, input);
+  }
+
+  private async createInvoiceInternal(
+    user: AuthenticatedUser,
+    input: CreateInvoiceDto,
+    transactionClient?: BillingTransaction,
+  ) {
     const invoiceDate = input.invoiceDate ? new Date(input.invoiceDate) : new Date();
     try {
-      const invoice = await this.prisma.$transaction(
-        async (transaction) => {
-          const patient = await transaction.patient.findFirst({
-            where: { id: input.patientId, clinicId: user.clinicId, status: 'ACTIVE' },
+      const create = async (transaction: BillingTransaction) => {
+        const patient = await transaction.patient.findFirst({
+          where: { id: input.patientId, clinicId: user.clinicId, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (!patient) {
+          throw new NotFoundException('Active patient not found in this clinic.');
+        }
+        let resolvedEncounterId = input.encounterId ?? null;
+        if (resolvedEncounterId) {
+          const encounter = await transaction.patientEncounter.findFirst({
+            where: {
+              id: resolvedEncounterId,
+              clinicId: user.clinicId,
+              patientId: patient.id,
+            },
             select: { id: true },
           });
-          if (!patient) {
-            throw new NotFoundException('Active patient not found in this clinic.');
+          if (!encounter) {
+            throw new NotFoundException('Encounter was not found for this patient.');
           }
-          let resolvedEncounterId = input.encounterId ?? null;
-          if (resolvedEncounterId) {
-            const encounter = await transaction.patientEncounter.findFirst({
-              where: {
-                id: resolvedEncounterId,
-                clinicId: user.clinicId,
-                patientId: patient.id,
-              },
-              select: { id: true },
-            });
-            if (!encounter) {
-              throw new NotFoundException('Encounter was not found for this patient.');
-            }
-          }
+        }
 
-          const seenMedicines = new Set<string>();
-          const seenConsumables = new Set<string>();
-          const seenPrescriptionItems = new Set<string>();
-          const billableItems: {
-            medicine: {
-              id: string;
-              quantity: number;
-              name: string;
-              sellingPrice: Prisma.Decimal;
-              batchNumber: string | null;
-              expiresAt: Date | null;
-            } | null;
-            consumable: {
-              id: string;
-              quantity: number;
-              name: string;
-              sellingPrice: Prisma.Decimal;
-              batchNumber: string | null;
-              expiresAt: Date | null;
-            } | null;
-            prescription: {
-              id: string;
-              dosage: string;
-              frequency: string;
-              durationDays: number;
-              instructions: string | null;
-              billedQuantity: number;
-            } | null;
-            name: string;
+        const seenMedicines = new Set<string>();
+        const seenConsumables = new Set<string>();
+        const seenServices = new Set<string>();
+        const seenPrescriptionItems = new Set<string>();
+        const seenPrescriptionMedications = new Set<string>();
+        const seenNursingOrders = new Set<string>();
+        const billableItems: {
+          medicine: {
+            id: string;
             quantity: number;
-            unitPrice: Prisma.Decimal;
-            lineTotal: Prisma.Decimal;
-          }[] = [];
-          for (const line of input.items) {
-            let medicine: (typeof billableItems)[number]['medicine'] = null;
-            let consumable: (typeof billableItems)[number]['consumable'] = null;
-            let prescription: (typeof billableItems)[number]['prescription'] = null;
-            let name = line.name?.trim() || '';
-            let unitPrice = this.decimal(line.unitPrice ?? 0);
-            let medicineId = line.medicineId;
+            name: string;
+            sellingPrice: Prisma.Decimal;
+            batchNumber: string | null;
+            expiresAt: Date | null;
+          } | null;
+          consumable: {
+            id: string;
+            quantity: number;
+            name: string;
+            sellingPrice: Prisma.Decimal;
+            batchNumber: string | null;
+            expiresAt: Date | null;
+          } | null;
+          service: { id: string } | null;
+          prescription: {
+            id: string;
+            dosage: string;
+            frequency: string;
+            durationDays: number;
+            instructions: string | null;
+            billedQuantity: number;
+          } | null;
+          prescriptionMedication: {
+            id: string;
+            dosage: string;
+            frequency: string;
+            durationDays: number | null;
+            instructions: string | null;
+          } | null;
+          nursingOrder: { id: string; billedQuantity: number } | null;
+          name: string;
+          quantity: number;
+          unitPrice: Prisma.Decimal;
+          lineTotal: Prisma.Decimal;
+        }[] = [];
+        for (const line of input.items) {
+          let medicine: (typeof billableItems)[number]['medicine'] = null;
+          let consumable: (typeof billableItems)[number]['consumable'] = null;
+          let service: (typeof billableItems)[number]['service'] = null;
+          let prescription: (typeof billableItems)[number]['prescription'] = null;
+          let prescriptionMedication: (typeof billableItems)[number]['prescriptionMedication'] = null;
+          let nursingOrder: (typeof billableItems)[number]['nursingOrder'] = null;
+          let name = line.name?.trim() || '';
+          let unitPrice = this.decimal(line.unitPrice ?? 0);
+          let medicineId = line.medicineId;
+          const prescriptionSourceCount = [
+            line.prescriptionItemId,
+            line.prescriptionMedicationId,
+            line.nursingOrderId,
+          ].filter(Boolean).length;
+          if (
+            prescriptionSourceCount > 1 ||
+            (line.nursingOrderId && (line.serviceId || line.medicineId || line.consumableId)) ||
+            (line.serviceId && (line.medicineId || line.consumableId || line.prescriptionItemId || line.prescriptionMedicationId)) ||
+            (line.medicineId && line.consumableId)
+          ) {
+            throw new BadRequestException('Link an invoice line to only one billable source.');
+          }
+          if (line.nursingOrderId) {
+            if (seenNursingOrders.has(line.nursingOrderId)) {
+              throw new BadRequestException('Add each nursing order only once per invoice.');
+            }
+            seenNursingOrders.add(line.nursingOrderId);
+            const order = await transaction.nursingOrder.findFirst({
+              where: { id: line.nursingOrderId, clinicId: user.clinicId, patientId: patient.id },
+              include: {
+                prescriptionMedication: {
+                  include: { medicine: { select: { id: true, name: true, sellingPrice: true, active: true } } },
+                },
+                administrations: {
+                  where: {
+                    status: {
+                      in: [
+                        MedicationAdministrationStatus.ADMINISTERED,
+                        MedicationAdministrationStatus.PARTIALLY_ADMINISTERED,
+                      ],
+                    },
+                  },
+                  select: { quantity: true },
+                },
+              },
+            });
+            if (!order) throw new NotFoundException('Nursing order was not found for this patient.');
+            if (resolvedEncounterId && resolvedEncounterId !== order.encounterId) {
+              throw new BadRequestException('Nursing orders must belong to the linked encounter.');
+            }
+            resolvedEncounterId = order.encounterId;
+            const administeredQuantity = order.administrations.reduce((sum, item) => sum + item.quantity, 0);
+            const remainingToBill = Math.max(0, administeredQuantity - order.billedQuantity);
+            if (line.quantity > remainingToBill) {
+              throw new ConflictException(`Only ${remainingToBill} administered units remain unbilled for ${order.medicineName}.`);
+            }
+            const linkedMedicine = order.prescriptionMedication?.medicine;
+            if (linkedMedicine?.active) {
+              name = `${order.medicineName} (${order.dosage || 'as prescribed'})`;
+              unitPrice = linkedMedicine.sellingPrice;
+            } else {
+              const clinicService = await transaction.clinicService.findFirst({
+                where: {
+                  clinicId: user.clinicId,
+                  active: true,
+                  name: { equals: order.medicineName, mode: 'insensitive' },
+                },
+                select: { name: true, price: true },
+              });
+              if (!clinicService) {
+                throw new ConflictException(`Set up an active clinic service price for ${order.medicineName} before billing it.`);
+              }
+              name = clinicService.name;
+              unitPrice = clinicService.price;
+            }
+            nursingOrder = { id: order.id, billedQuantity: order.billedQuantity };
+          }
+          if (line.prescriptionMedicationId) {
+            if (seenPrescriptionMedications.has(line.prescriptionMedicationId)) {
+              throw new BadRequestException('Add each prescription medicine only once per invoice.');
+            }
+            seenPrescriptionMedications.add(line.prescriptionMedicationId);
+            const prescribed = await transaction.prescriptionMedication.findFirst({
+              where: { id: line.prescriptionMedicationId, clinicId: user.clinicId },
+              select: {
+                id: true,
+                medicineId: true,
+                name: true,
+                dosage: true,
+                frequency: true,
+                durationDays: true,
+                quantity: true,
+                instructions: true,
+                prescription: { select: { patientId: true, encounterId: true } },
+              },
+            });
+            if (!prescribed || prescribed.prescription.patientId !== patient.id) {
+              throw new NotFoundException('Prescription medicine was not found for this patient.');
+            }
+            if (resolvedEncounterId && resolvedEncounterId !== prescribed.prescription.encounterId) {
+              throw new BadRequestException('All billed prescriptions must belong to the linked encounter.');
+            }
+            resolvedEncounterId = prescribed.prescription.encounterId;
+            if (medicineId && medicineId !== prescribed.medicineId) {
+              throw new BadRequestException('Prescription medicine does not match the invoice medicine.');
+            }
+            medicineId = prescribed.medicineId || undefined;
+            const [dispenses, billed, administrations] = await Promise.all([
+              transaction.prescriptionDispense.aggregate({
+                where: { clinicId: user.clinicId, prescriptionMedicationId: prescribed.id },
+                _sum: { quantity: true },
+              }),
+              transaction.invoiceItem.aggregate({
+                where: {
+                  clinicId: user.clinicId,
+                  prescriptionMedicationId: prescribed.id,
+                  invoice: { voidedAt: null },
+                },
+                _sum: { quantity: true },
+              }),
+              transaction.medicationAdministration.aggregate({
+                where: {
+                  clinicId: user.clinicId,
+                  nursingOrder: { prescriptionMedicationId: prescribed.id },
+                  status: {
+                    in: [
+                      MedicationAdministrationStatus.ADMINISTERED,
+                      MedicationAdministrationStatus.PARTIALLY_ADMINISTERED,
+                    ],
+                  },
+                },
+                _sum: { quantity: true },
+              }),
+            ]);
+            const fulfilledQuantity =
+              (dispenses._sum.quantity || 0) +
+              (billed._sum.quantity || 0) +
+              (administrations._sum.quantity || 0);
+            if (prescribed.quantity !== null && fulfilledQuantity + line.quantity > prescribed.quantity) {
+              throw new ConflictException(
+                `Only ${Math.max(0, prescribed.quantity - fulfilledQuantity)} prescribed units remain for ${prescribed.name}.`,
+              );
+            }
+            name = prescribed.name;
+            if (!prescribed.medicineId) {
+              const clinicService = await transaction.clinicService.findFirst({
+                where: {
+                  clinicId: user.clinicId,
+                  active: true,
+                  name: { equals: prescribed.name, mode: 'insensitive' },
+                },
+                select: { price: true },
+              });
+              if (!clinicService) {
+                throw new ConflictException(`Set up an active clinic service price for ${prescribed.name} before billing it.`);
+              }
+              unitPrice = clinicService.price;
+            }
+            prescriptionMedication = {
+              id: prescribed.id,
+              dosage: prescribed.dosage,
+              frequency: prescribed.frequency,
+              durationDays: prescribed.durationDays,
+              instructions: prescribed.instructions,
+              };
+            }
             if (line.prescriptionItemId) {
               if (seenPrescriptionItems.has(line.prescriptionItemId)) {
                 throw new BadRequestException('Add each prescription item only once per invoice.');
@@ -293,7 +572,23 @@ export class BillingService {
               name = consumable.name;
               unitPrice = consumable.sellingPrice;
             }
-            if (!name) {
+            if (line.serviceId) {
+              if (seenServices.has(line.serviceId)) {
+                throw new BadRequestException('Add each clinic service only once per invoice.');
+              }
+              seenServices.add(line.serviceId);
+              const clinicService = await transaction.clinicService.findFirst({
+                where: { id: line.serviceId, clinicId: user.clinicId, active: true },
+                select: { id: true, name: true, price: true },
+              });
+              if (!clinicService) {
+                throw new NotFoundException('An active clinic service was not found in this clinic.');
+              }
+              service = { id: clinicService.id };
+              name = clinicService.name;
+              unitPrice = clinicService.price;
+            }
+            if (!name && !nursingOrder) {
               throw new BadRequestException('Invoice item name cannot be empty.');
             }
             const lineTotal = unitPrice.mul(line.quantity).toDecimalPlaces(2);
@@ -303,7 +598,10 @@ export class BillingService {
             billableItems.push({
               medicine,
               consumable,
+              service,
               prescription,
+              prescriptionMedication,
+              nursingOrder,
               name,
               quantity: line.quantity,
               unitPrice,
@@ -413,6 +711,19 @@ export class BillingService {
                 throw new ConflictException('Prescription quantity changed during billing. Refresh and retry.');
               }
             }
+            if (line.nursingOrder) {
+              const updatedOrder = await transaction.nursingOrder.updateMany({
+                where: {
+                  id: line.nursingOrder.id,
+                  clinicId: user.clinicId,
+                  billedQuantity: line.nursingOrder.billedQuantity,
+                },
+                data: { billedQuantity: { increment: line.quantity } },
+              });
+              if (updatedOrder.count !== 1) {
+                throw new ConflictException('Nursing order billing changed. Refresh and retry.');
+              }
+            }
 
             await transaction.invoiceItem.create({
               data: {
@@ -420,6 +731,7 @@ export class BillingService {
                 invoiceId: invoice.id,
                 medicineId: medicine?.id,
                 consumableId: line.consumable?.id,
+                serviceId: line.service?.id,
                 name: line.name,
                 quantity: line.quantity,
                 unitPrice: line.unitPrice,
@@ -427,10 +739,18 @@ export class BillingService {
                 batchNumber: medicine?.batchNumber,
                 expiresAt: medicine?.expiresAt,
                 prescriptionItemId: line.prescription?.id,
+                prescriptionMedicationId: line.prescriptionMedication?.id,
+                nursingOrderId: line.nursingOrder?.id,
                 prescriptionDosage: line.prescription?.dosage,
                 prescriptionFrequency: line.prescription?.frequency,
                 prescriptionDurationDays: line.prescription?.durationDays,
                 prescriptionInstructions: line.prescription?.instructions,
+                ...(line.prescriptionMedication ? {
+                  prescriptionDosage: line.prescriptionMedication.dosage,
+                  prescriptionFrequency: line.prescriptionMedication.frequency,
+                  prescriptionDurationDays: line.prescriptionMedication.durationDays,
+                  prescriptionInstructions: line.prescriptionMedication.instructions,
+                } : {}),
               },
             });
           }
@@ -456,13 +776,185 @@ export class BillingService {
             },
           });
           return createdInvoice;
-        },
-        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-      );
+      };
+      const invoice = transactionClient
+        ? await create(transactionClient)
+        : await this.prisma.$transaction(create, {
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+          });
       return this.withPaymentSummary(invoice);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
         throw new ConflictException('Clinic data changed during invoice creation. Please retry.');
+      }
+      throw error;
+    }
+  }
+
+  async previewVisitInvoice(user: AuthenticatedUser, encounterId: string) {
+    const encounter = await this.prisma.patientEncounter.findFirst({
+      where: { id: encounterId, clinicId: user.clinicId },
+      include: {
+        patient: { select: { id: true, patientCode: true, fullName: true } },
+        nursingOrders: {
+          include: {
+            administrations: {
+              where: {
+                status: { in: ['ADMINISTERED', 'PARTIALLY_ADMINISTERED'] },
+              },
+            },
+            prescriptionMedication: {
+              include: {
+                medicine: { select: { id: true, name: true, sellingPrice: true, active: true } },
+              },
+            },
+          },
+        },
+        labOrders: { where: { billed: false, billable: true } },
+        procedureOrders: { where: { billed: false, billable: true } },
+      },
+    });
+    if (!encounter) throw new NotFoundException('Patient visit not found.');
+
+    const items: {
+      source: string;
+      name: string;
+      quantity: number;
+      unitPrice: Prisma.Decimal;
+      nursingOrderId?: string;
+    }[] = [];
+    const unbillable: string[] = [];
+    for (const order of encounter.nursingOrders) {
+      const administeredQuantity = order.administrations.reduce((sum, record) => sum + record.quantity, 0);
+      const quantity = Math.max(0, administeredQuantity - order.billedQuantity);
+      if (quantity < 1) continue;
+      const medicine = order.prescriptionMedication?.medicine;
+      let unitPrice: Prisma.Decimal | null = medicine?.active ? medicine.sellingPrice : null;
+      if (!unitPrice) {
+        const clinicService = await this.prisma.clinicService.findFirst({
+          where: {
+            clinicId: user.clinicId,
+            active: true,
+            name: { equals: order.medicineName, mode: 'insensitive' },
+          },
+          select: { price: true },
+        });
+        unitPrice = clinicService?.price ?? null;
+      }
+      if (!unitPrice) {
+        unbillable.push(`${order.medicineName} (configure an active inventory or service price)`);
+        continue;
+      }
+      items.push({
+        source: 'MEDICATION_ADMINISTRATION',
+        name: `${order.medicineName} (${order.dosage || 'as prescribed'})`,
+        quantity,
+        unitPrice,
+        nursingOrderId: order.id,
+      });
+    }
+    for (const lab of encounter.labOrders) {
+      if (lab.status === 'COMPLETED') {
+        const service = await this.prisma.clinicService.findFirst({
+          where: { clinicId: user.clinicId, active: true, name: { equals: lab.name, mode: 'insensitive' } },
+          select: { price: true },
+        });
+        items.push({
+          source: 'LAB_ORDER',
+          name: lab.name,
+          quantity: 1,
+          unitPrice: service?.price ?? new Prisma.Decimal(0),
+        });
+      }
+    }
+    for (const procedure of encounter.procedureOrders) {
+      if (procedure.status === 'COMPLETED') {
+        const service = await this.prisma.clinicService.findFirst({
+          where: { clinicId: user.clinicId, active: true, name: { equals: procedure.name, mode: 'insensitive' } },
+          select: { price: true },
+        });
+        items.push({
+          source: 'PROCEDURE_ORDER',
+          name: procedure.name,
+          quantity: 1,
+          unitPrice: service?.price ?? new Prisma.Decimal(0),
+        });
+      }
+    }
+
+    const total = items.reduce(
+      (sum, item) => sum.plus(item.unitPrice.mul(item.quantity)),
+      new Prisma.Decimal(0),
+    );
+    return {
+      patient: encounter.patient,
+      encounterId,
+      unbillable,
+      items: items.map((item) => ({
+        source: item.source,
+        name: item.name,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice.toString(),
+        lineTotal: item.unitPrice.mul(item.quantity).toString(),
+        ...('nursingOrderId' in item ? { nursingOrderId: item.nursingOrderId } : {}),
+      })),
+      subtotal: total.toString(),
+    };
+  }
+
+  async generateVisitInvoice(
+    user: AuthenticatedUser,
+    encounterId: string,
+    input: GenerateVisitInvoiceDto,
+  ) {
+    const preview = await this.previewVisitInvoice(user, encounterId);
+    if (preview.items.length === 0) {
+      throw new ConflictException('There are no newly administered medicines or completed billable orders for this visit.');
+    }
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const invoice = await this.createInvoiceInternal(user, {
+          patientId: preview.patient.id,
+          encounterId,
+          template: input.template,
+          discount: input.discount,
+          taxRate: input.taxRate,
+          notes: input.notes,
+          items: preview.items.map((item) => ({
+            ...(item.nursingOrderId ? { nursingOrderId: item.nursingOrderId } : { name: item.name }),
+            quantity: item.quantity,
+            unitPrice: Number(item.unitPrice),
+          })),
+        }, transaction);
+
+        const expectedLabOrders = preview.items.filter((item) => item.source === 'LAB_ORDER').length;
+        const expectedProcedureOrders = preview.items.filter((item) => item.source === 'PROCEDURE_ORDER').length;
+        const [labs, procedures] = await Promise.all([
+          transaction.labOrder.updateMany({
+            where: { clinicId: user.clinicId, encounterId, billed: false, billable: true, status: 'COMPLETED' },
+            data: { billed: true },
+          }),
+          transaction.procedureOrder.updateMany({
+            where: { clinicId: user.clinicId, encounterId, billed: false, billable: true, status: 'COMPLETED' },
+            data: { billed: true },
+          }),
+        ]);
+        if (labs.count !== expectedLabOrders || procedures.count !== expectedProcedureOrders) {
+          throw new ConflictException('Visit orders changed during invoice generation. Refresh and retry.');
+        }
+        await writeAuditLog(transaction, {
+          clinicId: user.clinicId,
+          userId: user.sub,
+          action: 'VISIT_INVOICE_GENERATED',
+          resource: 'invoice',
+          resourceId: invoice.id,
+          metadata: { encounterId, itemCount: preview.items.length },
+        });
+        return invoice;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw new ConflictException('Visit billing changed concurrently. Refresh and retry.');
       }
       throw error;
     }
@@ -474,10 +966,16 @@ export class BillingService {
         async (transaction) => {
           const existing = await transaction.invoice.findFirst({
             where: { id: invoiceId, clinicId: user.clinicId },
-            include: { payments: true },
+            include: {
+              payments: true,
+              refunds: { select: { amount: true, status: true } },
+            },
           });
           if (!existing) {
             throw new NotFoundException('Invoice not found.');
+          }
+          if (existing.voidedAt) {
+            throw new ConflictException('A voided invoice cannot receive payment.');
           }
           await this.createPayment(transaction, user, existing, input, existing.invoiceNumber);
           return transaction.invoice.findFirstOrThrow({
@@ -491,6 +989,242 @@ export class BillingService {
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
         throw new ConflictException('Payment or invoice balance changed. Refresh and retry.');
+      }
+      throw error;
+    }
+  }
+
+  async refundInvoice(user: AuthenticatedUser, invoiceId: string, input: RefundInvoiceDto) {
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const invoice = await transaction.invoice.findFirst({
+          where: { id: invoiceId, clinicId: user.clinicId },
+          include: { payments: { select: { amount: true } }, refunds: { select: { amount: true, status: true } } },
+        });
+        if (!invoice) throw new NotFoundException('Invoice not found.');
+        if (invoice.voidedAt) throw new ConflictException('A voided invoice cannot be refunded.');
+        const paid = invoice.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+        const refunded = invoice.refunds
+          .filter((refund) => refund.status === 'COMPLETED')
+          .reduce((sum, refund) => sum.plus(refund.amount), new Prisma.Decimal(0));
+        const refundable = paid.minus(refunded);
+        if (new Prisma.Decimal(input.amount).greaterThan(refundable)) {
+          throw new ConflictException(`Only ${refundable.toFixed(2)} is refundable on this invoice.`);
+        }
+        const refund = await transaction.invoiceRefund.create({
+          data: {
+            clinicId: user.clinicId,
+            invoiceId,
+            refundedById: user.sub,
+            amount: new Prisma.Decimal(input.amount).toDecimalPlaces(2),
+            reason: input.reason.trim(),
+            method: input.method,
+            reference: input.reference?.trim() || null,
+          },
+        });
+        const [clinic, account] = await Promise.all([
+          transaction.clinic.findUnique({ where: { id: user.clinicId }, select: { timezone: true } }),
+          ensureClinicReceiptsAccount(transaction, user.clinicId),
+        ]);
+        if (!clinic) throw new NotFoundException('Clinic not found.');
+        await transaction.financeLedgerEntry.create({
+          data: {
+            clinicId: user.clinicId,
+            accountId: account.id,
+            entryType: FinanceEntryType.EXPENSE,
+            category: FinanceEntryCategory.REFUND,
+            status: FinanceEntryStatus.CONFIRMED,
+            amount: refund.amount,
+            entryDate: dateInTimezone(refund.refundedAt, clinic.timezone),
+            description: `Invoice refund: ${refund.reason}`.slice(0, 240),
+            reference: refund.reference,
+            invoiceRefundId: refund.id,
+            recordedById: user.sub,
+          },
+        });
+        await writeAuditLog(transaction, {
+          clinicId: user.clinicId,
+          userId: user.sub,
+          action: 'INVOICE_REFUND_RECORDED',
+          resource: 'invoice',
+          resourceId: invoiceId,
+          metadata: { refundId: refund.id, amount: input.amount, reason: input.reason.trim() },
+        });
+        return refund;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw new ConflictException('Invoice payment or refund changed concurrently.');
+      }
+      throw error;
+    }
+  }
+
+  async voidInvoice(user: AuthenticatedUser, invoiceId: string, input: VoidInvoiceDto) {
+    const reason = input.reason.trim();
+    if (reason.length < 3) {
+      throw new BadRequestException('Provide a reason of at least 3 characters to void an invoice.');
+    }
+
+    try {
+      const invoice = await this.prisma.$transaction(
+        async (transaction) => {
+          const existing = await transaction.invoice.findFirst({
+            where: { id: invoiceId, clinicId: user.clinicId },
+            include: {
+              payments: { select: { amount: true } },
+              items: {
+                select: {
+                  quantity: true,
+                  medicineId: true,
+                  consumableId: true,
+                  prescriptionItemId: true,
+                  nursingOrderId: true,
+                },
+              },
+            },
+          });
+          if (!existing) throw new NotFoundException('Invoice not found.');
+          if (existing.voidedAt) throw new ConflictException('This invoice is already voided.');
+          if (existing.payments.length > 0) {
+            throw new ConflictException('Only invoices with no recorded payments can be voided.');
+          }
+
+          const voidedAt = new Date();
+          const updated = await transaction.invoice.updateMany({
+            where: { id: invoiceId, clinicId: user.clinicId, voidedAt: null },
+            data: { voidedAt, voidReason: reason, voidedById: user.sub },
+          });
+          if (updated.count !== 1) {
+            throw new ConflictException('Invoice changed concurrently. Refresh and retry.');
+          }
+
+          for (const item of existing.items) {
+            if (item.medicineId) {
+              const medicine = await transaction.medicine.findFirst({
+                where: { id: item.medicineId, clinicId: user.clinicId },
+                select: { quantity: true },
+              });
+              if (!medicine) throw new ConflictException('An invoiced medicine is no longer available for stock reversal.');
+              const restored = await transaction.medicine.updateMany({
+                where: { id: item.medicineId, clinicId: user.clinicId },
+                data: { quantity: { increment: item.quantity } },
+              });
+              if (restored.count !== 1) {
+                throw new ConflictException('Medicine stock changed during invoice reversal. Refresh and retry.');
+              }
+              await transaction.medicineStockMovement.create({
+                data: {
+                  clinicId: user.clinicId,
+                  medicineId: item.medicineId,
+                  userId: user.sub,
+                  type: MedicineStockMovementType.ADJUSTED,
+                  quantityDelta: item.quantity,
+                  quantityBefore: medicine.quantity,
+                  quantityAfter: medicine.quantity + item.quantity,
+                  reason: `Restored from voided invoice ${existing.invoiceNumber}`,
+                },
+              });
+            }
+            if (item.consumableId) {
+              const consumable = await transaction.consumable.findFirst({
+                where: { id: item.consumableId, clinicId: user.clinicId },
+                select: { quantity: true },
+              });
+              if (!consumable) throw new ConflictException('An invoiced clinical supply is no longer available for stock reversal.');
+              const restored = await transaction.consumable.updateMany({
+                where: { id: item.consumableId, clinicId: user.clinicId },
+                data: { quantity: { increment: item.quantity } },
+              });
+              if (restored.count !== 1) {
+                throw new ConflictException('Clinical supply stock changed during invoice reversal. Refresh and retry.');
+              }
+              await transaction.consumableStockMovement.create({
+                data: {
+                  clinicId: user.clinicId,
+                  consumableId: item.consumableId,
+                  userId: user.sub,
+                  patientId: existing.patientId,
+                  ...(existing.encounterId ? { encounterId: existing.encounterId } : {}),
+                  invoiceId: existing.id,
+                  type: ConsumableStockMovementType.ADJUSTED,
+                  quantityDelta: item.quantity,
+                  quantityBefore: consumable.quantity,
+                  quantityAfter: consumable.quantity + item.quantity,
+                  reason: `Restored from voided invoice ${existing.invoiceNumber}`,
+                },
+              });
+            }
+            if (item.prescriptionItemId) {
+              const reversed = await transaction.prescriptionItem.updateMany({
+                where: {
+                  id: item.prescriptionItemId,
+                  clinicId: user.clinicId,
+                  billedQuantity: { gte: item.quantity },
+                },
+                data: { billedQuantity: { decrement: item.quantity } },
+              });
+              if (reversed.count !== 1) {
+                throw new ConflictException('Prescription billing changed during invoice reversal.');
+              }
+            }
+            if (item.nursingOrderId) {
+              const reversed = await transaction.nursingOrder.updateMany({
+                where: {
+                  id: item.nursingOrderId,
+                  clinicId: user.clinicId,
+                  billedQuantity: { gte: item.quantity },
+                },
+                data: { billedQuantity: { decrement: item.quantity } },
+              });
+              if (reversed.count !== 1) {
+                throw new ConflictException('Nursing order billing changed during invoice reversal.');
+              }
+            }
+          }
+
+          if (existing.encounterId) {
+            const activeInvoices = await transaction.invoice.count({
+              where: {
+                clinicId: user.clinicId,
+                encounterId: existing.encounterId,
+                id: { not: existing.id },
+                voidedAt: null,
+              },
+            });
+            if (activeInvoices === 0) {
+              await Promise.all([
+                transaction.labOrder.updateMany({
+                  where: { clinicId: user.clinicId, encounterId: existing.encounterId, billed: true },
+                  data: { billed: false },
+                }),
+                transaction.procedureOrder.updateMany({
+                  where: { clinicId: user.clinicId, encounterId: existing.encounterId, billed: true },
+                  data: { billed: false },
+                }),
+              ]);
+            }
+          }
+
+          await writeAuditLog(transaction, {
+            clinicId: user.clinicId,
+            userId: user.sub,
+            action: 'INVOICE_VOIDED',
+            resource: 'invoice',
+            resourceId: invoiceId,
+            metadata: { invoiceNumber: existing.invoiceNumber, reasonRecorded: true },
+          });
+          return transaction.invoice.findFirstOrThrow({
+            where: { id: invoiceId, clinicId: user.clinicId },
+            include: INVOICE_INCLUDE,
+          });
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+      return this.withPaymentSummary(invoice);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw new ConflictException('Payment or invoice status changed. Refresh and retry.');
       }
       throw error;
     }
@@ -522,21 +1256,43 @@ export class BillingService {
   private async createPayment(
     transaction: BillingTransaction,
     user: AuthenticatedUser,
-    invoice: { id: string; total: Prisma.Decimal; payments?: { amount: Prisma.Decimal }[] },
+    invoice: {
+      id: string;
+      total: Prisma.Decimal;
+      encounterId?: string | null;
+      voidedAt?: Date | null;
+      payments?: { amount: Prisma.Decimal }[];
+      refunds?: { amount: Prisma.Decimal; status: string }[];
+    },
     input: CreateInvoicePaymentDto,
     invoiceNumber: string,
   ) {
+    if (input.idempotencyKey) {
+      const existingPayment = await transaction.invoicePayment.findFirst({
+        where: {
+          clinicId: user.clinicId,
+          invoiceId: invoice.id,
+          idempotencyKey: input.idempotencyKey,
+        },
+        include: { receivedBy: { select: { id: true, email: true, role: true } } },
+      });
+      if (existingPayment) return existingPayment;
+    }
     const paid = (invoice.payments || []).reduce(
       (sum, payment) => sum.plus(payment.amount),
       new Prisma.Decimal(0),
     );
+    const refunded = (invoice.refunds || [])
+      .filter((refund) => refund.status === 'COMPLETED')
+      .reduce((sum, refund) => sum.plus(refund.amount), new Prisma.Decimal(0));
+    const netPaid = paid.minus(refunded);
     const amount = this.decimal(input.amount);
     if (amount.lessThanOrEqualTo(0)) {
       throw new BadRequestException('Payment amount must be greater than zero.');
     }
-    if (paid.plus(amount).greaterThan(invoice.total)) {
+    if (netPaid.plus(amount).greaterThan(invoice.total)) {
       throw new BadRequestException(
-        `Payment exceeds the outstanding balance of ${invoice.total.minus(paid).toFixed(2)}.`,
+        `Payment exceeds the outstanding balance of ${invoice.total.minus(netPaid).toFixed(2)}.`,
       );
     }
 
@@ -556,7 +1312,40 @@ export class BillingService {
         amount,
         method: input.method,
         reference: input.reference?.trim() || null,
+        ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey.trim() } : {}),
         paidAt: input.paidAt ? new Date(input.paidAt) : new Date(),
+      },
+    });
+    const [clinic, account, pharmacyItemCount] = await Promise.all([
+      transaction.clinic.findUnique({ where: { id: user.clinicId }, select: { timezone: true } }),
+      ensureClinicReceiptsAccount(transaction, user.clinicId),
+      transaction.invoiceItem.count({
+        where: {
+          clinicId: user.clinicId,
+          invoiceId: invoice.id,
+          OR: [{ medicineId: { not: null } }, { consumableId: { not: null } }],
+        },
+      }),
+    ]);
+    if (!clinic) throw new NotFoundException('Clinic not found.');
+    const category = pharmacyItemCount > 0
+      ? FinanceEntryCategory.PHARMACY_SALE
+      : invoice.encounterId
+        ? FinanceEntryCategory.CONSULTATION
+        : FinanceEntryCategory.OTHER_INCOME;
+    await transaction.financeLedgerEntry.create({
+      data: {
+        clinicId: user.clinicId,
+        accountId: account.id,
+        entryType: FinanceEntryType.INCOME,
+        category,
+        status: FinanceEntryStatus.CONFIRMED,
+        amount,
+        entryDate: dateInTimezone(payment.paidAt, clinic.timezone),
+        description: `Invoice receipt ${payment.receiptNumber}`,
+        reference: payment.receiptNumber,
+        invoicePaymentId: payment.id,
+        recordedById: user.sub,
       },
     });
     await writeAuditLog(transaction, {
@@ -584,12 +1373,28 @@ export class BillingService {
       (sum, payment) => sum.plus(payment.amount),
       new Prisma.Decimal(0),
     );
-    const balance = invoice.total.minus(paid).toDecimalPlaces(2);
+    const refunded = (invoice.refunds || [])
+      .filter((refund) => refund.status === 'COMPLETED')
+      .reduce((sum, refund) => sum.plus(refund.amount), new Prisma.Decimal(0));
+    const netPaid = paid.minus(refunded);
+    const balance = invoice.voidedAt
+      ? new Prisma.Decimal(0)
+      : invoice.total.minus(netPaid).toDecimalPlaces(2);
     return {
       ...invoice,
       paid,
+      refunded,
+      netPaid,
       balance,
-      status: balance.isZero() ? 'PAID' : paid.isZero() ? 'UNPAID' : 'PARTIALLY_PAID',
+      status: invoice.voidedAt
+        ? 'VOIDED'
+        : balance.isZero()
+          ? 'PAID'
+          : netPaid.isZero() && refunded.greaterThan(0)
+            ? 'REFUNDED'
+            : netPaid.isZero()
+              ? 'UNPAID'
+              : 'PARTIALLY_PAID',
     };
   }
 }

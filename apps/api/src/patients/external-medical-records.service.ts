@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { writeAuditLog } from '../audit/audit-log.utils';
 import { PrismaService } from '../prisma/prisma.service';
+import { assignedPatientScope } from './patient-access.utils';
 import {
   CreateExternalMedicalRecordDto,
   UpdateExternalMedicalRecordDto,
@@ -20,7 +21,7 @@ export class ExternalMedicalRecordsService {
 
   async list(user: AuthenticatedUser, patientId: string) {
     return this.prisma.$transaction(async (transaction) => {
-      await this.requirePatient(transaction, user.clinicId, patientId);
+      await this.requirePatient(transaction, user, patientId);
       const records = await transaction.externalMedicalRecord.findMany({
         where: { clinicId: user.clinicId, patientId },
         orderBy: [{ recordDate: 'desc' }, { createdAt: 'desc' }],
@@ -46,7 +47,7 @@ export class ExternalMedicalRecordsService {
     const doctorName = this.requireText(input.doctorName, 'Previous doctor');
     this.validateAttachment(input.fileDataUrl, input.fileName, input.mimeType);
     return this.prisma.$transaction(async (transaction) => {
-      await this.requirePatient(transaction, user.clinicId, patientId);
+      await this.requirePatient(transaction, user, patientId);
       const record = await transaction.externalMedicalRecord.create({
         data: {
           clinicId: user.clinicId,
@@ -97,7 +98,7 @@ export class ExternalMedicalRecordsService {
     }
 
     return this.prisma.$transaction(async (transaction) => {
-      await this.requirePatient(transaction, user.clinicId, patientId);
+      await this.requirePatient(transaction, user, patientId);
       const existing = await transaction.externalMedicalRecord.findFirst({
         where: { id: recordId, clinicId: user.clinicId, patientId },
         select: { id: true },
@@ -150,11 +151,15 @@ export class ExternalMedicalRecordsService {
 
   private async requirePatient(
     transaction: Prisma.TransactionClient,
-    clinicId: string,
+    user: AuthenticatedUser,
     patientId: string,
   ) {
     const patient = await transaction.patient.findFirst({
-      where: { id: patientId, clinicId },
+      where: {
+        id: patientId,
+        clinicId: user.clinicId,
+        ...assignedPatientScope(user),
+      },
       select: { id: true },
     });
     if (!patient) throw new NotFoundException('Patient not found.');
