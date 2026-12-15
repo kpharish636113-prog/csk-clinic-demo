@@ -15,6 +15,15 @@
   let visibleViewRefreshTimer = null;
   let clinicNotifications = [];
   let clinicNotificationsError = '';
+  let clinicNotificationPollingInitialized = false;
+  let realtimeChannel = null;
+  let realtimeNotificationTimer = null;
+  let realtimeSoundContext = null;
+  let realtimeSoundEnabled = false;
+  let realtimeNotificationPollingTimer = null;
+  let nurseQueuePollingTimer = null;
+  const seenRealtimeEventIds = new Set();
+  const knownClinicNotificationIds = new Set();
   const clinicConnectionState = {
     api: 'checking',
     authentication: 'checking',
@@ -442,6 +451,18 @@
     clinicConnectionState.authentication = 'unauthenticated';
     doctorQueueInitialized = false;
     knownDoctorQueueIds.clear();
+    knownClinicNotificationIds.clear();
+    seenRealtimeEventIds.clear();
+    if (realtimeNotificationPollingTimer !== null) {
+      window.clearInterval(realtimeNotificationPollingTimer);
+      realtimeNotificationPollingTimer = null;
+    }
+    if (nurseQueuePollingTimer !== null) {
+      window.clearInterval(nurseQueuePollingTimer);
+      nurseQueuePollingTimer = null;
+    }
+    realtimeChannel?.close();
+    realtimeChannel = null;
     patientDashboardStats = null;
     bindLoginGate();
     showLoginGate();
@@ -2967,32 +2988,224 @@
   }
 
   function showDoctorAssignmentNotification(entry) {
-    const host = document.getElementById('doctorRealtimeNotifications');
-    if (!host) return;
     const patient = patientById(entry.patientId);
     const patientName = patient?.name || entry.patientName || 'New patient';
     const patientCode = patient?.code || entry.patientCode || 'ID unavailable';
     const assignedAt = entry.assignmentAt
       ? new Date(entry.assignmentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       : 'Just now';
+    const assignedBy = entry.assignedBy ? ` · Assigned by ${entry.assignedBy}` : '';
+    showRealtimeNotification({
+      hostId: 'doctorRealtimeNotifications',
+      eventId: `queue-token:${entry.id}`,
+      title: 'New Patient Assigned',
+      message: `${patientName} · ${patientCode} · ${assignedAt}${assignedBy} · Waiting for consultation`,
+      actionLabel: 'Open patient',
+      action: async () => {
+        showView('doctor');
+        await openDoctorQueuePatient(entry.id);
+      },
+      soundKind: 'new',
+    });
+  }
+
+  function getRealtimeSoundPreference() {
+    try {
+      return localStorage.getItem('cskClinicRealtimeSoundEnabled') === 'true';
+    } catch (error) {
+      console.warn('Unable to read notification sound preference.', error);
+      return false;
+    }
+  }
+
+  function playRealtimeSound(kind = 'new') {
+    if (!realtimeSoundEnabled) return;
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      realtimeSoundContext ||= new AudioContextClass();
+      if (realtimeSoundContext.state === 'suspended') {
+        void realtimeSoundContext.resume();
+      }
+      const oscillator = realtimeSoundContext.createOscillator();
+      const gain = realtimeSoundContext.createGain();
+      oscillator.type = kind === 'complete' ? 'sine' : 'triangle';
+      oscillator.frequency.setValueAtTime(kind === 'complete' ? 660 : 880, realtimeSoundContext.currentTime);
+      gain.gain.setValueAtTime(0.0001, realtimeSoundContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.09, realtimeSoundContext.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, realtimeSoundContext.currentTime + 0.28);
+      oscillator.connect(gain);
+      gain.connect(realtimeSoundContext.destination);
+      oscillator.start();
+      oscillator.stop(realtimeSoundContext.currentTime + 0.3);
+    } catch (error) {
+      console.warn('Unable to play realtime notification sound.', error);
+    }
+  }
+
+  function updateRealtimeSoundButtons() {
+    document.querySelectorAll('[data-realtime-sound-toggle]').forEach((button) => {
+      button.textContent = realtimeSoundEnabled ? '🔊 Sound on' : '🔇 Sound off';
+      button.setAttribute('aria-pressed', String(realtimeSoundEnabled));
+    });
+  }
+
+  function toggleRealtimeSound() {
+    realtimeSoundEnabled = !realtimeSoundEnabled;
+    try {
+      localStorage.setItem('cskClinicRealtimeSoundEnabled', String(realtimeSoundEnabled));
+    } catch (error) {
+      console.warn('Unable to save notification sound preference.', error);
+    }
+    updateRealtimeSoundButtons();
+    if (realtimeSoundEnabled) playRealtimeSound('new');
+    showToast(realtimeSoundEnabled ? 'Realtime notification sound enabled.' : 'Realtime notification sound muted.');
+  }
+
+  function showRealtimeNotification({
+    hostId,
+    eventId,
+    title,
+    message,
+    actionLabel,
+    action,
+    soundKind = 'new',
+  }) {
+    const host = document.getElementById(hostId);
+    if (!host) return;
+    const dedupeKey = eventId || `${title}:${message}`;
+    if (seenRealtimeEventIds.has(dedupeKey)) return;
+    seenRealtimeEventIds.add(dedupeKey);
+    playRealtimeSound(soundKind);
     const toast = document.createElement('article');
     toast.className = 'doctor-realtime-toast';
-    const title = document.createElement('b');
-    title.className = 'doctor-realtime-toast-title';
-    title.textContent = 'New Patient Assigned';
-    const message = document.createElement('span');
-    message.className = 'doctor-realtime-toast-message';
-    const assignedBy = entry.assignedBy ? ` · Assigned by ${entry.assignedBy}` : '';
-    message.textContent = `${patientName} · ${patientCode} · ${assignedAt}${assignedBy} · Waiting for consultation`;
+    const heading = document.createElement('b');
+    heading.className = 'doctor-realtime-toast-title';
+    heading.textContent = title;
+    const detail = document.createElement('span');
+    detail.className = 'doctor-realtime-toast-message';
+    detail.textContent = message;
     const close = document.createElement('button');
     close.className = 'doctor-realtime-toast-close';
     close.type = 'button';
     close.setAttribute('aria-label', 'Dismiss notification');
     close.textContent = '×';
     close.addEventListener('click', () => toast.remove());
-    toast.append(title, close, message);
+    toast.append(heading, close, detail);
+    if (actionLabel && action) {
+      const actionButton = document.createElement('button');
+      actionButton.type = 'button';
+      actionButton.className = 'doctor-realtime-toast-action';
+      actionButton.textContent = actionLabel;
+      actionButton.addEventListener('click', () => {
+        toast.remove();
+        action();
+      });
+      toast.append(actionButton);
+    }
     host.append(toast);
-    window.setTimeout(() => toast.remove(), 6500);
+    window.setTimeout(() => toast.remove(), 8000);
+  }
+
+  function broadcastRealtimeEvent(event) {
+    const payload = {
+      ...event,
+      eventId: event.eventId || makeId('realtime'),
+      clinicId: event.clinicId || getStoredApiUser()?.clinicId || 'local',
+      createdAt: event.createdAt || new Date().toISOString(),
+    };
+    try {
+      realtimeChannel?.postMessage(payload);
+    } catch (error) {
+      console.warn('Unable to broadcast realtime event.', error);
+    }
+    try {
+      localStorage.setItem('cskClinicRealtimeEvent', JSON.stringify(payload));
+    } catch (error) {
+      console.warn('Unable to store realtime event fallback.', error);
+    }
+  }
+
+  async function refreshNurseQueueFromApi() {
+    if (!isApiConnected()) return;
+    try {
+      const queue = await apiRequest('/appointments/queue');
+      if (!Array.isArray(queue)) throw new Error('The clinic API returned an invalid nurse queue.');
+      data.queueTokens = queue.map(normalizeApiQueueToken);
+      renderNurseWorkspace();
+    } catch (error) {
+      console.warn('Unable to refresh the nurse queue.', error);
+    }
+  }
+
+  function handleRealtimeEvent(event) {
+    if (!event || typeof event !== 'object') return;
+    const eventId = String(event.eventId || '');
+    if (eventId && seenRealtimeEventIds.has(eventId)) return;
+    const currentClinicId = getStoredApiUser()?.clinicId || 'local';
+    if (event.clinicId && event.clinicId !== currentClinicId) return;
+    if (event.type === 'PATIENT_CHECKED_IN') {
+      if (!['admin-doctor', 'admin', 'doctor'].includes(WORKSPACE_MODE)) return;
+      const currentUser = getStoredApiUser();
+      if (currentUser?.role === 'DOCTOR' && event.doctorId && event.doctorId !== currentUser.id) return;
+      const patientName = event.patientName || patientById(event.patientId)?.name || 'New patient';
+      const patientCode = event.patientCode || patientById(event.patientId)?.code || 'ID unavailable';
+      showRealtimeNotification({
+        hostId: 'doctorRealtimeNotifications',
+        eventId,
+        title: 'New Patient Assigned',
+        message: `${patientName} · ${patientCode} · Token T${event.tokenNumber || '—'} · Waiting for consultation`,
+        actionLabel: 'Open patient',
+        action: async () => {
+          showView('doctor');
+          if (event.queueTokenId) await openDoctorQueuePatient(event.queueTokenId);
+        },
+        soundKind: 'new',
+      });
+      if (isApiConnected()) void refreshDoctorWorkspaceFromApi();
+      return;
+    }
+    if (event.type === 'VISIT_COMPLETED') {
+      if (!canAccessNurseWorkspace() && !['front-office', 'nurse'].includes(WORKSPACE_MODE)) return;
+      showRealtimeNotification({
+        hostId: 'nurseRealtimeNotifications',
+        eventId,
+        title: 'Doctor Completed Visit',
+        message: `${event.patientName || 'Patient'} · Token T${event.tokenNumber || '—'} · ${event.doctorName || 'Doctor'} completed the visit`,
+        actionLabel: 'Open visit',
+        action: async () => {
+          showView('nurse');
+          if (event.queueTokenId) await openNurseQueuePatient(event.queueTokenId);
+        },
+        soundKind: 'complete',
+      });
+      if (isApiConnected()) void refreshNurseQueueFromApi();
+    }
+  }
+
+  function initializeRealtimeNotifications() {
+    if (realtimeChannel) {
+      updateRealtimeSoundButtons();
+      return;
+    }
+    realtimeSoundEnabled = getRealtimeSoundPreference();
+    updateRealtimeSoundButtons();
+    if (window.BroadcastChannel) {
+      realtimeChannel = new BroadcastChannel('csk-clinic-realtime-v1');
+      realtimeChannel.addEventListener('message', (event) => handleRealtimeEvent(event.data));
+    }
+    window.addEventListener('storage', (event) => {
+      if (event.key !== 'cskClinicRealtimeEvent' || !event.newValue) return;
+      try {
+        handleRealtimeEvent(JSON.parse(event.newValue));
+      } catch (error) {
+        console.warn('Unable to read realtime event fallback.', error);
+      }
+    });
+    window.CSKClinicRealtime = {
+      handleEvent: handleRealtimeEvent,
+      broadcastEvent: broadcastRealtimeEvent,
+    };
   }
 
   function doctorDashboardBarMarkup(items, labelFor, valueFor, maxValue) {
@@ -3388,6 +3601,12 @@
         }
         close();
         hideLoginGate();
+        initializeRealtimeNotifications();
+        startRealtimeNotificationPolling();
+        document.querySelectorAll('[data-realtime-sound-toggle]').forEach((button) => {
+          button.addEventListener('click', toggleRealtimeSound);
+        });
+        updateRealtimeSoundButtons();
         renderAll();
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
@@ -3718,6 +3937,12 @@
           sessionStored = true;
           submit.textContent = 'Opening clinic…';
           hideLoginGate();
+          initializeRealtimeNotifications();
+          startRealtimeNotificationPolling();
+          document.querySelectorAll('[data-realtime-sound-toggle]').forEach((button) => {
+            button.addEventListener('click', toggleRealtimeSound);
+          });
+          updateRealtimeSoundButtons();
           if (WORKSPACE_MODE === 'front-office') activateWorkspace('front-office', 'patients', { deferView: true });
           else redirectAfterLogin(result.user, { deferView: true });
           showToast('Signed in successfully.');
@@ -3911,18 +4136,61 @@
         ? `<p class="header-popover-empty" role="alert">${escapeHtml(clinicNotificationsError)}</p>`
         : '<p class="header-popover-empty">No workflow updates. You’re all caught up.</p>'}`;
   }
-  async function loadClinicNotifications() {
+  async function loadClinicNotifications(showPopups = true) {
     if (!isApiConnected()) return;
     try {
       const notifications = await apiRequest('/notifications');
       if (!Array.isArray(notifications)) throw new Error('The clinic API returned an invalid notifications list.');
       clinicNotifications = notifications;
       clinicNotificationsError = '';
+      notifications.forEach((notification) => {
+        if (knownClinicNotificationIds.has(notification.id)) return;
+        knownClinicNotificationIds.add(notification.id);
+        if (notification.status !== 'UNREAD' || !showPopups) return;
+        if (notification.type === 'PATIENT_CHECKED_IN') {
+          handleRealtimeEvent({
+            eventId: `queue-token:${notification.resourceId}`,
+            type: 'PATIENT_CHECKED_IN',
+            patientName: notification.message?.split(' · ')[0] || 'New patient',
+            patientCode: '',
+            tokenNumber: notification.message?.match(/T(\d+)/)?.[1] || '',
+            queueTokenId: notification.resourceId,
+            clinicId: getStoredApiUser()?.clinicId || 'local',
+          });
+        } else if (notification.type === 'VISIT_COMPLETED') {
+          handleRealtimeEvent({
+            eventId: `visit-completed:${notification.resourceId}`,
+            type: 'VISIT_COMPLETED',
+            patientName: notification.message?.split(' · ')[0] || 'Patient',
+            tokenNumber: notification.message?.match(/T(\d+)/)?.[1] || '',
+            doctorName: notification.message?.match(/by ([^.]+)/)?.[1] || 'Doctor',
+            queueTokenId: notification.resourceId,
+            clinicId: getStoredApiUser()?.clinicId || 'local',
+          });
+        }
+      });
     } catch (error) {
       clinicNotificationsError = error.message || 'Workflow updates could not be loaded.';
       console.error('Unable to load clinic workflow notifications.', error);
     }
     renderNotificationsPanel();
+  }
+
+  function startRealtimeNotificationPolling() {
+    if (realtimeNotificationPollingTimer !== null) return;
+    void loadClinicNotifications(false).finally(() => {
+      clinicNotificationPollingInitialized = true;
+    });
+    realtimeNotificationPollingTimer = window.setInterval(() => {
+      void loadClinicNotifications(clinicNotificationPollingInitialized);
+    }, 15_000);
+  }
+
+  function startNurseQueuePolling() {
+    if (nurseQueuePollingTimer !== null) return;
+    nurseQueuePollingTimer = window.setInterval(() => {
+      void refreshNurseQueueFromApi();
+    }, 15_000);
   }
   async function openClinicNotification(id) {
     const notification = clinicNotifications.find((item) => item.id === id);
@@ -9895,6 +10163,19 @@
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
+      if (status === 'COMPLETED') {
+        const patient = patientById(queueEntry.patientId);
+        broadcastRealtimeEvent({
+          eventId: `visit-completed:${queueTokenId}`,
+          type: 'VISIT_COMPLETED',
+          patientId: queueEntry.patientId,
+          patientName: patient?.name || queueEntry.patientName || 'Patient',
+          doctorId: queueEntry.doctorId,
+          doctorName: queueEntry.doctor || getStoredApiUser()?.email || 'Doctor',
+          queueTokenId,
+          tokenNumber: queueEntry.tokenNumber,
+        });
+      }
       scheduleLiveDataRefresh();
       await refreshDoctorDashboard();
     } else {
@@ -9914,6 +10195,19 @@
       if (['COMPLETED', 'CANCELLED', 'NO_SHOW'].includes(status)) {
         const encounter = data.patientRecords.find((item) => item.id === queueEntry.encounterId);
         if (encounter) encounter.status = 'CLOSED';
+      }
+      if (status === 'COMPLETED') {
+        const patient = patientById(queueEntry.patientId);
+        broadcastRealtimeEvent({
+          eventId: `visit-completed:${queueTokenId}`,
+          type: 'VISIT_COMPLETED',
+          patientId: queueEntry.patientId,
+          patientName: patient?.name || queueEntry.patientName || 'Patient',
+          doctorId: queueEntry.doctorId,
+          doctorName: queueEntry.doctor || 'Doctor',
+          queueTokenId,
+          tokenNumber: queueEntry.tokenNumber,
+        });
       }
       save();
       renderAll();
@@ -14854,6 +15148,17 @@
             ...(appointmentId ? { appointmentId } : {}),
           }),
         });
+        const patient = patientById(patientId);
+        broadcastRealtimeEvent({
+          eventId: `queue-token:${queueEntry.id}`,
+          type: 'PATIENT_CHECKED_IN',
+          patientId,
+          patientName: patient?.name || '',
+          patientCode: patient?.code || '',
+          doctorId,
+          queueTokenId: queueEntry.id,
+          tokenNumber: queueEntry.tokenNumber,
+        });
         closeModal(document.getElementById('checkInModal'));
         scheduleLiveDataRefresh();
         showToast(`Patient checked in with token ${queueEntry.tokenNumber}.`);
@@ -14925,6 +15230,16 @@
         const appointment = data.appointments.find((item) => item.id === appointmentId);
         if (appointment) appointment.status = 'Checked in';
       }
+      broadcastRealtimeEvent({
+        eventId: `queue-token:${queueEntry.id}`,
+        type: 'PATIENT_CHECKED_IN',
+        patientId,
+        patientName: patient.name,
+        patientCode: patient.code,
+        doctorId,
+        queueTokenId: queueEntry.id,
+        tokenNumber,
+      });
       save();
       renderAll();
       closeModal(document.getElementById('checkInModal'));
@@ -16221,6 +16536,12 @@
       return;
     }
     hideLoginGate();
+    initializeRealtimeNotifications();
+    startRealtimeNotificationPolling();
+    document.querySelectorAll('[data-realtime-sound-toggle]').forEach((button) => {
+      button.addEventListener('click', toggleRealtimeSound);
+    });
+    updateRealtimeSoundButtons();
     const isAdmin = ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN'].some((role) => roles.has(role));
     const requestedAdminWorkspace = ['admin', 'doctor', 'front-office', 'nurse'].includes(WORKSPACE_MODE)
       ? WORKSPACE_MODE
@@ -16246,6 +16567,8 @@
     if (WORKSPACE_MODE !== 'front-office') {
       startDoctorQueuePolling();
       void refreshDoctorRealtimeConfiguration();
+    } else {
+      startNurseQueuePolling();
     }
     bindAppointmentPatientSearch();
     const requestedSection = window.location.hash.slice(1);

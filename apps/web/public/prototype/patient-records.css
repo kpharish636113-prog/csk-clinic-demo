@@ -3990,6 +3990,34 @@
   line-height: 1.5;
 }
 
+.doctor-realtime-toast-action {
+  grid-column: 1;
+  width: fit-content;
+  min-height: 30px;
+  margin-top: 4px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: #087864;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.nurse-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+[data-realtime-sound-toggle][aria-pressed="true"] {
+  border-color: #087864;
+  background: #eaf8f4;
+  color: #087864;
+}
+
 @keyframes doctor-toast-in {
   from { opacity: 0; transform: translateX(14px); }
   to { opacity: 1; transform: translateX(0); }

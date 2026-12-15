@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="medicine-import.css?v=20261214-v1" />
     <link rel="stylesheet" href="persistence-safety.css?v=20261209-sign-in-banner-v1" />
     <link rel="stylesheet" href="dashboard-enhancements.css?v=20261213-account-menu-fit-v2" />
-    <link rel="stylesheet" href="patient-records.css?v=20261215-clinical-template-v2" />
+    <link rel="stylesheet" href="patient-records.css?v=20261215-realtime-v1" />
     <link rel="stylesheet" href="patient-module.css?v=20261203-patient-registration-v1" />
     <link rel="stylesheet" href="billing-print.css" />
     <link rel="stylesheet" href="brand.css?v=20261113-clinic-logo" />
@@ -289,7 +289,7 @@
           </section>
 
           <section class="view" id="doctor">
-            <div class="page-heading"><div><p class="eyebrow">DOCTOR WORKSPACE</p><h1>OPD queue · Today</h1><p class="muted"><b>Dr. C. Selvakumar</b> · MBBS, M.D.</p><p class="muted">Checked-in patients appear here automatically. Select a patient to review their record and begin consultation.</p></div><div class="doctor-heading-actions"><div class="doctor-api-controls"><span id="doctorApiConnectionLabel" aria-live="polite">Not connected to clinic API</span><button class="button button-primary button-small" type="button" id="doctorApiConnectButton">Connect to clinic API</button><button class="button button-light button-small hidden" type="button" id="doctorApiDisconnectButton">Disconnect</button></div><span class="doctor-realtime-status" id="doctorRealtimeStatus" aria-live="polite">Automatic queue sync</span><button class="button button-light" type="button" id="refreshDoctorQueue">Refresh queue</button></div></div>
+            <div class="page-heading"><div><p class="eyebrow">DOCTOR WORKSPACE</p><h1>OPD queue · Today</h1><p class="muted"><b>Dr. C. Selvakumar</b> · MBBS, M.D.</p><p class="muted">Checked-in patients appear here automatically. Select a patient to review their record and begin consultation.</p></div><div class="doctor-heading-actions"><div class="doctor-api-controls"><span id="doctorApiConnectionLabel" aria-live="polite">Not connected to clinic API</span><button class="button button-primary button-small" type="button" id="doctorApiConnectButton">Connect to clinic API</button><button class="button button-light button-small hidden" type="button" id="doctorApiDisconnectButton">Disconnect</button></div><span class="doctor-realtime-status" id="doctorRealtimeStatus" aria-live="polite">Automatic queue sync</span><button class="button button-light" type="button" data-realtime-sound-toggle aria-pressed="false">🔇 Sound off</button><button class="button button-light" type="button" id="refreshDoctorQueue">Refresh queue</button></div></div>
             <div class="doctor-realtime-notifications" id="doctorRealtimeNotifications" aria-live="polite" aria-atomic="false"></div>
             <div class="doctor-workspace-layout">
               <aside class="doctor-queue-panel">
@@ -348,7 +348,8 @@
           </section>
 
           <section class="view" id="nurse">
-            <div class="page-heading nurse-page-heading"><div><p class="eyebrow">NURSE WORKSPACE</p><h1>Nursing handoff</h1><p class="muted">Review the doctor’s current-visit orders and record each medicine or injection administered.</p></div><button class="button button-light" type="button" id="refreshNurseQueue">↻ <span>Refresh queue</span></button></div>
+            <div class="page-heading nurse-page-heading"><div><p class="eyebrow">NURSE WORKSPACE</p><h1>Nursing handoff</h1><p class="muted">Review the doctor’s current-visit orders and record each medicine or injection administered.</p></div><div class="nurse-heading-actions"><button class="button button-light" type="button" data-realtime-sound-toggle aria-pressed="false">🔇 Sound off</button><button class="button button-light" type="button" id="refreshNurseQueue">↻ <span>Refresh queue</span></button></div></div>
+            <div class="doctor-realtime-notifications" id="nurseRealtimeNotifications" aria-live="polite" aria-atomic="false"></div>
             <div class="nurse-overview-strip" aria-label="Nursing queue summary">
               <article><span class="nurse-overview-icon nurse-icon-ready">✚</span><div><small>With doctor</small><strong id="nurseInProgressCount">0</strong><span>Visits in consultation</span></div></article>
               <article><span class="nurse-overview-icon nurse-icon-done">✓</span><div><small>Doctor complete</small><strong id="nurseCompletedCount">0</strong><span>Ready for medication</span></div></article>
@@ -1539,7 +1540,7 @@
     <script src="api-config.js?v=20261214-local-api-v1"></script>
     <script src="assets/qrcode.min.js"></script>
     <script src="medicine-rate-import-data.js?v=20261214-v1"></script>
-    <script src="clinic.js?v=20261215-clinical-template-v2"></script>
+    <script src="clinic.js?v=20261215-realtime-v1"></script>
     <script src="clinic-overhaul.js?v=20261129-v1"></script>
     <script src="csk-premium.js?v=20261214-premium-v1"></script>
   </body>
