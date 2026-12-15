@@ -3069,7 +3069,7 @@
     try {
       const doctors = await apiRequest('/appointments/doctors');
       doctorSelect.innerHTML = '<option value="">Select doctor</option>' + doctors
-        .map((doctor) => `<option value="${escapeHtml(doctor.id)}">${escapeHtml(doctor.email)}</option>`)
+        .map((doctor) => `<option value="${escapeHtml(doctor.id)}">${escapeHtml(doctor.name || doctor.email)}</option>`)
         .join('');
       if (!doctors.length) {
         doctorSelect.innerHTML = '<option value="" selected>Dr. C. Selvakumar · MBBS, M.D.</option>';
@@ -9201,7 +9201,7 @@
       try {
         const doctors = await apiRequest('/appointments/doctors');
         doctorSelect.innerHTML = '<option value="">Select doctor</option>' + doctors
-          .map((doctor) => `<option value="${escapeHtml(doctor.id)}">${escapeHtml(doctor.email)}</option>`)
+          .map((doctor) => `<option value="${escapeHtml(doctor.id)}">${escapeHtml(doctor.name || doctor.email)}</option>`)
           .join('');
         if (!doctors.length) {
           showToast('No active doctors are available. Add or activate a Doctor account before checking in a patient.');

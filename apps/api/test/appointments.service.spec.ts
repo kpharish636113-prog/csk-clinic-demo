@@ -6,6 +6,7 @@ import {
   HeightUnit,
   QueueTokenStatus,
   TemperatureUnit,
+  UserRole,
   WeightUnit,
 } from '@prisma/client';
 import { AuthenticatedUser } from '../src/auth/auth.types';
@@ -24,17 +25,61 @@ describe('AppointmentsService patient queue', () => {
   };
   const input: CreateCheckInDto = { patientId, doctorId };
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('lists active doctors with a primary or clinic-assigned Doctor role', async () => {
+    const doctors = [{
+      id: doctorId,
+      email: 'doctor@example.test',
+      staffProfile: { firstName: 'Ada', lastName: 'Doctor' },
+    }];
+    const findMany = jest.fn().mockResolvedValue(doctors);
+    const prisma = { user: { findMany } } as unknown as PrismaService;
+
+    await expect(new AppointmentsService(prisma).listDoctors(user.clinicId)).resolves.toEqual([{
+      id: doctorId,
+      email: 'doctor@example.test',
+      name: 'Dr. Ada Doctor',
+    }]);
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        clinicId: user.clinicId,
+        active: true,
+        OR: [
+          { role: UserRole.DOCTOR },
+          { roleAssignments: { some: { clinicId: user.clinicId, role: UserRole.DOCTOR } } },
+        ],
+      },
+      orderBy: { email: 'asc' },
+      select: {
+        id: true,
+        email: true,
+        staffProfile: { select: { firstName: true, lastName: true } },
+      },
+    });
+  });
+
   it('creates a visit and allocates a daily token in the same transaction', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-01-15T20:00:00.000Z'));
     const queueEntry = { id: 'queue-1', tokenNumber: 8, encounter: { id: 'visit-1' } };
     const transaction = {
       patient: { findFirst: jest.fn().mockResolvedValue({ id: patientId }) },
-      user: { findFirst: jest.fn().mockResolvedValue({ id: doctorId, email: 'doctor@example.test' }) },
+      user: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: doctorId,
+          email: 'doctor@example.test',
+          staffProfile: { firstName: 'Ada', lastName: 'Doctor', jobTitle: 'Physician' },
+        }),
+      },
       appointment: { findFirst: jest.fn(), updateMany: jest.fn() },
       queueToken: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'queue-1' }),
         findUniqueOrThrow: jest.fn().mockResolvedValue(queueEntry),
       },
+      notification: { create: jest.fn().mockResolvedValue({ id: 'notification-1' }) },
       queueSequence: { upsert: jest.fn().mockResolvedValue({ lastTokenNumber: 8 }) },
       patientEncounter: {
         count: jest.fn().mockResolvedValue(0),
@@ -43,11 +88,28 @@ describe('AppointmentsService patient queue', () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
     };
     const prisma = {
+      clinic: { findUnique: jest.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }) },
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
     } as unknown as PrismaService;
 
     await expect(new AppointmentsService(prisma).checkIn(user, input)).resolves.toEqual(queueEntry);
 
+    expect(transaction.user.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: doctorId,
+        clinicId: user.clinicId,
+        active: true,
+        OR: [
+          { role: UserRole.DOCTOR },
+          { roleAssignments: { some: { clinicId: user.clinicId, role: UserRole.DOCTOR } } },
+        ],
+      },
+      select: {
+        id: true,
+        email: true,
+        staffProfile: { select: { firstName: true, lastName: true } },
+      },
+    });
     expect(transaction.queueSequence.upsert).toHaveBeenCalledWith(expect.objectContaining({
       create: expect.objectContaining({ clinicId: user.clinicId, doctorId, lastTokenNumber: 1 }),
       update: { lastTokenNumber: { increment: 1 } },
@@ -57,6 +119,7 @@ describe('AppointmentsService patient queue', () => {
         patientId,
         doctorId,
         tokenNumber: 8,
+        queueDate: new Date('2026-01-16T00:00:00.000Z'),
         patientType: 'NEW',
         status: 'WAITING',
       }),
@@ -66,11 +129,22 @@ describe('AppointmentsService patient queue', () => {
         patientId,
         queueTokenId: 'queue-1',
         encounterType: 'OPD',
+        doctorName: 'Dr. Ada Doctor',
       }),
     }));
     expect(transaction.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'PATIENT_CHECKED_IN' }),
     }));
+    expect(transaction.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        clinicId: user.clinicId,
+        userId: doctorId,
+        type: 'PATIENT_CHECKED_IN',
+        resourceType: 'queue_token',
+        resourceId: 'queue-1',
+        dedupeKey: 'patient-checked-in:queue-1',
+      }),
+    });
   });
 
   it('does not allocate another active token for the same patient and doctor', async () => {
@@ -87,6 +161,7 @@ describe('AppointmentsService patient queue', () => {
       auditLog: { create: jest.fn() },
     };
     const prisma = {
+      clinic: { findUnique: jest.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }) },
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
     } as unknown as PrismaService;
 
@@ -144,6 +219,7 @@ describe('AppointmentsService patient queue', () => {
         create: jest.fn().mockResolvedValue({ id: 'queue-1' }),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'queue-1' }),
       },
+      notification: { create: jest.fn().mockResolvedValue({ id: 'notification-1' }) },
       queueSequence: { upsert: jest.fn().mockResolvedValue({ lastTokenNumber: 1 }) },
       patientEncounter: {
         count: jest.fn().mockResolvedValue(2),
@@ -152,6 +228,7 @@ describe('AppointmentsService patient queue', () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
     };
     const prisma = {
+      clinic: { findUnique: jest.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }) },
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
     } as unknown as PrismaService;
 
@@ -260,6 +337,7 @@ describe('AppointmentsService patient queue', () => {
     });
 
   it('calculates role-scoped dashboard counts and waiting-time metrics from queue records', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-01-15T20:00:00.000Z'));
       const now = Date.now();
       const doctorUser = { ...user, role: 'DOCTOR' as const, sub: doctorId };
       const entry = (
@@ -284,7 +362,7 @@ describe('AppointmentsService patient queue', () => {
         entry(QueueTokenStatus.CANCELLED, 15),
         entry(QueueTokenStatus.NO_SHOW, 10),
       ];
-      const today = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
+      const today = new Date('2026-01-16T00:00:00.000Z');
       const trendGroups = Object.values(QueueTokenStatus).map((status) => ({
         queueDate: today,
         status,
@@ -292,6 +370,7 @@ describe('AppointmentsService patient queue', () => {
         _count: { _all: todayEntries.filter((item) => item.status === status).length },
       }));
       const prisma = {
+        clinic: { findUnique: jest.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }) },
         queueToken: {
           findMany: jest.fn().mockResolvedValue(todayEntries),
           groupBy: jest.fn().mockResolvedValue(trendGroups),
@@ -373,6 +452,7 @@ describe('AppointmentsService patient queue', () => {
           create: jest.fn().mockResolvedValue({ id: 'queue-1' }),
           findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'queue-1' }),
         },
+        notification: { create: jest.fn().mockResolvedValue({ id: 'notification-1' }) },
         queueSequence: { upsert: jest.fn().mockResolvedValue({ lastTokenNumber: 1 }) },
         patientEncounter: {
           count: jest.fn().mockResolvedValue(1),
@@ -382,6 +462,7 @@ describe('AppointmentsService patient queue', () => {
         auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
       };
       const prisma = {
+        clinic: { findUnique: jest.fn().mockResolvedValue({ timezone: 'Asia/Kolkata' }) },
         $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
       } as unknown as PrismaService;
 

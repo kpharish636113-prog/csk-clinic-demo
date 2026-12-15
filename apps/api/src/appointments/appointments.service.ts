@@ -121,12 +121,23 @@ export class AppointmentsService {
     };
   }
 
-  listDoctors(clinicId: string) {
-    return this.prisma.user.findMany({
+  async listDoctors(clinicId: string) {
+    const doctors = await this.prisma.user.findMany({
       where: this.activeDoctorWhere(clinicId),
       orderBy: { email: 'asc' },
-      select: { id: true, email: true },
+      select: {
+        id: true,
+        email: true,
+        staffProfile: { select: { firstName: true, lastName: true } },
+      },
     });
+    return doctors.map((doctor) => ({
+      id: doctor.id,
+      email: doctor.email,
+      name: doctor.staffProfile
+        ? `Dr. ${[doctor.staffProfile.firstName, doctor.staffProfile.lastName].filter(Boolean).join(' ')}`
+        : doctor.email,
+    }));
   }
 
   async listSlots(clinicId: string, query: ListSlotsQueryDto) {
