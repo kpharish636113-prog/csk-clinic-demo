@@ -18,6 +18,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import {
   AdjustMedicineStockDto,
   CreateMedicineDto,
+  ImportMedicinesDto,
   ListMedicinesQueryDto,
   ListStockMovementsQueryDto,
   UpdateMedicineDto,
@@ -57,6 +58,12 @@ export class MedicinesController {
   @Roles(...INVENTORY_MANAGERS)
   create(@CurrentUser() user: AuthenticatedUser, @Body() body: CreateMedicineDto) {
     return this.medicines.create(user, body);
+  }
+
+  @Post('import')
+  @Roles(...INVENTORY_MANAGERS)
+  importRateList(@CurrentUser() user: AuthenticatedUser, @Body() body: ImportMedicinesDto) {
+    return this.medicines.importRateList(user, body.items);
   }
 
   @Patch(':id')

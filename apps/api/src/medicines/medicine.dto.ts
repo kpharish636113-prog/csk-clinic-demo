@@ -1,5 +1,8 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsEnum,
@@ -11,6 +14,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 
 export enum StockOperation {
@@ -152,6 +156,70 @@ export class UpdateMedicineDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+}
+
+export class ImportMedicineRateHistoryDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(9999999999.99)
+  rate!: number;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(240)
+  invoiceRef!: string;
+}
+
+export class ImportMedicineItemDto {
+  @IsString()
+  @MinLength(2)
+  @MaxLength(160)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  productSize?: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(9999999999.99)
+  purchasePrice!: number;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(9999999999.99)
+  sellingPrice!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(240)
+  sourceInvoiceRef?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  sourceRateCount?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @Type(() => ImportMedicineRateHistoryDto)
+  @ValidateNested({ each: true })
+  sourceRateHistory?: ImportMedicineRateHistoryDto[];
+}
+
+export class ImportMedicinesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @Type(() => ImportMedicineItemDto)
+  @ValidateNested({ each: true })
+  items!: ImportMedicineItemDto[];
 }
 
 export class ListMedicinesQueryDto {

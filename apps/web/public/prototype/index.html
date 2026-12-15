@@ -9,20 +9,86 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="clinic.css?v=20261123-responsive-cards" />
-    <link rel="stylesheet" href="dashboard-enhancements.css?v=20261123-display-controls-v3" />
-    <link rel="stylesheet" href="patient-records.css?v=20261127-front-office-vitals-validation-v1" />
-    <link rel="stylesheet" href="patient-module.css?v=20261125-vitals-chart-controls-v1" />
+    <link rel="stylesheet" href="clinic.css?v=20261213-admin-doctor-code-v1" />
+    <link rel="stylesheet" href="medicine-import.css?v=20261214-v1" />
+    <link rel="stylesheet" href="persistence-safety.css?v=20261209-sign-in-banner-v1" />
+    <link rel="stylesheet" href="dashboard-enhancements.css?v=20261213-account-menu-fit-v2" />
+    <link rel="stylesheet" href="patient-records.css?v=20261215-vitals-alignment-v1" />
+    <link rel="stylesheet" href="patient-module.css?v=20261203-patient-registration-v1" />
     <link rel="stylesheet" href="billing-print.css" />
     <link rel="stylesheet" href="brand.css?v=20261113-clinic-logo" />
     <link rel="stylesheet" href="pharmacy-dashboard.css" />
     <link rel="stylesheet" href="prescriptions.css?v=20261127-prescription-pos" />
+    <link rel="stylesheet" href="clinic-overhaul.css?v=20261211-quick-buttons-v1" />
+    <link rel="stylesheet" href="finance.css?v=20261203-finance-payroll-v1" />
+    <link rel="stylesheet" href="patient-intake.css?v=20261129-v1" />
+    <link rel="stylesheet" href="patient-dashboard.css?v=20261213-patient-dashboard-v1" />
+    <link rel="stylesheet" href="csk-premium.css?v=20261215-patient-space-theme-v1" />
   </head>
   <body>
     <script>
+      document.documentElement.classList.add('csk-login-pending');
+    </script>
+    <main class="csk-login-gate" id="cskLoginGate" aria-labelledby="cskLoginGateTitle">
+      <section class="csk-login-card">
+        <div class="csk-login-brand">
+          <img src="assets/csk-clinic-logo.png" alt="CSK Clinic" />
+          <div><strong>CSK Clinic</strong><span>Clinic management system</span></div>
+          <button class="csk-login-fullscreen" id="cskLoginFullscreen" type="button" aria-label="Enter full screen" title="Enter full screen">⛶</button>
+        </div>
+        <nav class="csk-login-portals" aria-label="Choose a sign-in portal">
+          <a class="csk-login-portal" id="cskAdminDoctorPortal" href="/index.html?workspace=admin-doctor#overview" target="_top">
+            <strong>Admin + Doctor</strong>
+            <small>Clinic management</small>
+          </a>
+          <a class="csk-login-portal" id="cskFrontOfficePortal" href="/index.html?workspace=front-office#patients" target="_top">
+            <strong>Front Office + Nurse</strong>
+            <small>Patients and intake</small>
+          </a>
+        </nav>
+        <div id="cskLoginGatePrimary">
+          <p class="eyebrow">SECURE CLINIC ACCESS</p>
+          <h1 id="cskLoginGateTitle">Sign in to your clinic</h1>
+          <p class="csk-login-help">Sign in with the staff account created by your clinic administrator. New staff need a one-time invitation to set a password.</p>
+          <form id="cskLoginGateForm" class="csk-login-form">
+            <label>Email, mobile number or employee ID
+              <input name="identifier" type="text" autocomplete="username" required placeholder="name@clinic.com or employee ID" />
+            </label>
+            <label>Password
+              <span class="csk-login-password">
+                <input name="password" type="password" autocomplete="current-password" required minlength="12" />
+                <button type="button" id="cskLoginGatePasswordToggle">Show</button>
+              </span>
+            </label>
+            <label class="hidden" id="cskLoginGateAccessCodeField">Admin + Doctor security code
+              <input name="accessCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="cskLoginAccessCodeHelp" />
+              <small class="csk-login-code-help" id="cskLoginAccessCodeHelp">Enter the 6-digit code provided by your clinic administrator.</small>
+            </label>
+            <label class="csk-login-remember"><input type="checkbox" checked disabled /> Sign-in ends when this tab closes</label>
+            <p class="csk-login-error hidden" id="cskLoginGateError" role="alert"></p>
+            <button class="csk-login-submit" type="submit">Sign in securely</button>
+          </form>
+          <div class="csk-login-actions">
+            <button type="button" id="cskLoginGateForgot">Forgot password?</button>
+            <button type="button" id="cskLoginGateRegister">Register with staff invitation</button>
+            <button type="button" id="cskLoginGateCreate">Create new login access</button>
+          </div>
+        </div>
+        <div id="cskLoginGateInfo" class="hidden">
+          <p class="eyebrow">ACCOUNT ACCESS</p>
+          <h2 id="cskLoginGateInfoTitle"></h2>
+          <p id="cskLoginGateInfoText"></p>
+          <button type="button" class="csk-login-submit csk-login-back">Back to login</button>
+        </div>
+      </section>
+    </main>
+    <a class="skip-link" href="#overview">Skip to main content</a>
+    <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+    <script>
       (() => {
-        const mode = new URLSearchParams(window.location.search).get('workspace');
-        if (mode === 'front-office' || mode === 'doctor') document.body.classList.add(`workspace-${mode}`);
+        const mode = new URLSearchParams(window.location.search).get('workspace')
+          || (window.location.pathname.replace(/\/+$/, '') === '/front-office' ? 'front-office' : '');
+        if (mode === 'admin' || mode === 'front-office' || mode === 'doctor' || mode === 'nurse') document.body.classList.add(`workspace-${mode}`);
       })();
     </script>
     <div class="app">
@@ -32,22 +98,25 @@
           <span><strong>CSK Clinic</strong><small>Clinic management</small></span>
         </a>
         <div class="workspace-switcher">
-          <button class="clinic-switch" id="workspaceSwitcherToggle" type="button" aria-label="Switch workspace" title="Switch workspace" aria-haspopup="true" aria-controls="workspaceSwitcherMenu" aria-expanded="false">
+          <button type="button" class="clinic-switch" id="workspaceSwitcherToggle" aria-label="Show workspace options" aria-expanded="false" aria-controls="workspaceQuickLinks">
             <img class="clinic-avatar" src="assets/csk-clinic-logo.png" alt="" />
             <span><b>CSK Clinic</b><small id="activeWorkspaceName">Front Office</small></span>
-            <span class="switch-arrow" aria-hidden="true">⌄</span>
+            <span class="switch-arrow" id="workspaceSwitcherArrow" aria-hidden="true">⌄</span>
           </button>
-          <div class="workspace-switcher-menu hidden" id="workspaceSwitcherMenu" aria-label="Switch workspace">
-            <button type="button" class="workspace-switcher-option" data-workspace-url="front-office.html"><span class="workspace-option-icon">♙</span><span><b>Front Office</b><small>Registration and check-in</small></span></button>
-            <button type="button" class="workspace-switcher-option" id="doctorWorkspaceOption" data-workspace-url="doctor-workspace.html"><span class="workspace-option-icon">⚕</span><span><b>Doctor Workspace</b><small>Assigned patients and consultations</small></span></button>
-            <button type="button" class="workspace-switcher-option" id="doctorMedicinesOption" data-workspace-url="index.html?workspace=doctor#pharmacy"><span class="workspace-option-icon">✚</span><span><b>Medicines</b><small>Doctor medicine reference</small></span></button>
-            <button type="button" class="workspace-switcher-option" data-workspace-url="index.html?workspace=front-office#pharmacy"><span class="workspace-option-icon">▤</span><span><b>Medicines &amp; stock</b><small>Front Office inventory</small></span></button>
-          </div>
         </div>
-        <p class="nav-caption">WORKSPACE</p>
+        <section class="workspace-quick-links hidden" id="workspaceQuickLinks" aria-label="Workspaces">
+          <p class="workspace-quick-caption">WORKSPACES</p>
+          <button type="button" class="workspace-quick-link" id="adminWorkspaceOption" data-workspace="admin" data-workspace-url="index.html?workspace=admin#overview"><span aria-hidden="true">♙</span> Admin Portal</button>
+          <button type="button" class="workspace-quick-link" id="doctorWorkspaceOption" data-workspace="doctor" data-workspace-url="index.html?workspace=doctor#doctor"><span aria-hidden="true">⚕</span> Doctor Portal</button>
+          <button type="button" class="workspace-quick-link" id="frontOfficeWorkspaceOption" data-workspace="front-office" data-workspace-url="index.html?workspace=front-office#patients"><span aria-hidden="true">▣</span> Front Office + Nurse</button>
+        </section>
         <nav class="navigation" aria-label="Main navigation">
-          <a class="nav-link active" href="#overview" data-section="overview" title="Overview"><span>▦</span> Overview</a>
+          <p class="nav-caption nav-category">OVERVIEW</p>
+          <a class="nav-link active" href="#overview" data-section="overview" title="Dashboard"><span>▦</span> Dashboard</a>
+          <p class="nav-caption nav-category">FRONT DESK</p>
+          <a class="nav-link" href="#appointments" data-section="appointments" title="Appointments and queue"><span>▣</span> Appointments &amp; queue</a>
           <a class="nav-link" href="#patients" data-section="patients" title="Patients"><span>♙</span> Patients <b class="nav-count" id="navPatientCount">0</b></a>
+          <p class="nav-caption nav-category">CLINICAL</p>
           <a class="nav-link hidden" href="#doctor" data-section="doctor" id="doctorWorkspaceNav" title="Doctor workspace"><span>⚕</span> Doctor workspace</a>
           <a class="nav-link hidden" href="#doctor-dashboard" data-section="doctor-dashboard" id="doctorDashboardNav" title="Doctor dashboard"><span>▥</span> Doctor dashboard</a>
           <div class="doctor-search-navigation hidden" id="doctorSearchNav" aria-label="Clinical search engines">
@@ -57,15 +126,23 @@
           </div>
           <a class="nav-link hidden" href="#nurse" data-section="nurse" id="nurseWorkspaceNav" title="Nurse workspace"><span>✚</span> Nurse workspace</a>
           <a class="nav-link" href="#prescriptions" data-section="prescriptions" title="Prescriptions"><span>℞</span> Prescriptions</a>
-          <a class="nav-link" href="#billing" data-section="billing" title="Billing & receipts"><span>▤</span> Billing & receipts</a>
-          <a class="nav-link" href="#pharmacy" data-section="pharmacy" title="Pharmacy"><span>✚</span> Pharmacy</a>
           <a class="nav-link" href="#consumables" data-section="consumables" title="Clinical supplies"><span>◇</span> Clinical supplies</a>
+          <p class="nav-caption nav-category">PHARMACY</p>
+          <a class="nav-link" href="#pharmacy" data-section="pharmacy" title="Pharmacy"><span>✚</span> Pharmacy</a>
+          <p class="nav-caption nav-category">MONEY</p>
+          <a class="nav-link" href="#finance" data-section="finance" title="Finance"><span>₹</span> Finance</a>
+          <a class="nav-link" href="#billing" data-section="billing" title="Billing & receipts"><span>▤</span> Billing & receipts</a>
+          <p class="nav-caption nav-category">PEOPLE</p>
+          <a class="nav-link" href="#team" data-section="team" title="Team and staff"><span>♟</span> Team &amp; Staff</a>
+          <p class="nav-caption nav-category">MORE</p>
+          <a class="nav-link" href="#activity" data-section="activity" title="Activity monitoring"><span>◉</span> Activity monitoring</a>
           <a class="nav-link" href="#reports" data-section="reports" title="Reports"><span>◷</span> Reports</a>
+          <a class="nav-link" href="#form-options" data-section="form-options" title="Form options"><span>☷</span> Form options</a>
+          <a class="nav-link" href="#settings" data-section="settings" title="Clinic settings"><span>⚙</span> Clinic settings</a>
         </nav>
         <div class="sidebar-bottom">
           <div class="help-card"><span class="help-icon">?</span><b>Need a hand?</b><p>Clinic tools and data help</p><a href="#settings">Open help center <span>↗</span></a></div>
-          <a class="nav-link" href="#settings" data-section="settings" title="Clinic settings"><span>⚙</span> Clinic settings</a>
-          <div class="user-card"><span class="user-avatar">AD</span><span><b>Clinic Admin</b><small>Administrator</small></span><div class="header-popover-wrap account-menu-wrap"><button class="more-button" type="button" data-header-popover-toggle="accountOptionsPanel" aria-controls="accountOptionsPanel" aria-expanded="false" aria-label="More account options">•••</button><div class="header-popover header-popover-account hidden" id="accountOptionsPanel" aria-label="Account options"><button type="button" data-header-popover-action="settings">Clinic settings</button><button type="button" data-header-popover-action="overview">Clinic overview</button></div></div></div>
+          <div class="user-card"><span class="user-avatar">AD</span><span><b id="sidebarUserName">Clinic Admin</b><small id="sidebarUserRole">Administrator</small></span><div class="header-popover-wrap account-menu-wrap"><button class="more-button" type="button" data-header-popover-toggle="accountOptionsPanel" aria-controls="accountOptionsPanel" aria-expanded="false" aria-label="More account options">•••</button><div class="header-popover header-popover-account hidden" id="accountOptionsPanel" aria-label="Account options"><button type="button" data-header-popover-action="settings">Clinic settings</button><button type="button" data-header-popover-action="overview">Clinic overview</button></div></div></div>
         </div>
       </aside>
 
@@ -73,16 +150,33 @@
         <header class="topbar">
           <button class="mobile-menu" id="mobileMenu" type="button" aria-label="Open navigation">☰</button>
           <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse sidebar">‹</button>
-          <div class="breadcrumb"><span>CSK Clinic</span><span>/</span><b id="pageBreadcrumb">Overview</b></div>
+          <div class="breadcrumb"><span>CSK Clinic</span><span>/</span><b id="pageBreadcrumb">Dashboard</b></div>
           <div class="top-actions">
             <div class="global-search-wrap">
-              <label class="global-search"><span>⌕</span><input id="globalSearch" type="search" placeholder="Search patients, appointments, invoices, medicines..." aria-label="Search patients, appointments, invoices, and medicines" aria-autocomplete="list" aria-controls="globalSearchResults" aria-expanded="false" /><kbd>Ctrl K</kbd></label>
-              <div id="globalSearchResults" class="global-search-results hidden" role="listbox" aria-label="Search results"></div>
+              <div class="global-search" role="search">
+                <button class="global-search-trigger" type="button" aria-label="Open patient search" aria-controls="globalSearch" aria-expanded="false">⌕</button>
+                <input id="globalSearch" type="search" placeholder="Search Patients / Patient ID / Mobile Number / Appointments" aria-label="Search patients by name, Patient ID, mobile number, or appointments" aria-autocomplete="list" aria-controls="globalSearchResults" aria-expanded="false" />
+                <button class="global-search-clear hidden" id="clearGlobalSearch" type="button" aria-label="Clear global search" title="Clear search">×</button>
+                <kbd>Ctrl K</kbd>
+              </div>
+              <div id="globalSearchResults" class="global-search-results hidden" role="listbox" aria-label="Search results" aria-live="polite"></div>
             </div>
+            <button class="button button-primary button-small header-quick-action" id="headerQuickAction" type="button" data-open-modal="patientModal" aria-label="Register a new patient" title="Register a new patient"><span aria-hidden="true">＋</span><span class="header-quick-action-label">Register patient</span></button>
             <div class="font-size-control" role="group" aria-label="Font size controls"><span aria-hidden="true">Aa</span><output id="fontSizeValue" aria-live="polite">100%</output><button id="decreaseFontSize" type="button" aria-label="Decrease font size" title="Decrease font size">−</button><button id="increaseFontSize" type="button" aria-label="Increase font size" title="Increase font size">+</button></div>
             <button class="icon-button fullscreen-button" id="fullscreenToggle" type="button" aria-label="Enter full screen" title="Enter full screen">⛶</button>
             <div class="header-popover-wrap notification-menu-wrap"><button class="icon-button notification-button" type="button" data-header-popover-toggle="notificationsPanel" aria-controls="notificationsPanel" aria-expanded="false" aria-label="Notifications">♧<i class="hidden" aria-hidden="true"></i></button><div class="header-popover header-popover-notifications hidden" id="notificationsPanel" aria-label="Clinic alerts" aria-live="polite"></div></div>
-            <span class="top-avatar">AD</span>
+            <div class="header-popover-wrap header-profile-wrap">
+              <button class="header-profile-toggle" id="headerProfileToggle" type="button" data-header-popover-toggle="headerProfilePanel" aria-controls="headerProfilePanel" aria-expanded="false" aria-label="Open staff profile">
+                <span class="top-avatar" id="headerUserInitials">AD</span>
+                <span class="header-profile-copy"><b id="headerUserName">Clinic Admin</b><small id="headerUserRole">Clinic staff</small></span>
+              </button>
+              <div class="header-popover header-profile-panel hidden" id="headerProfilePanel" aria-label="Staff profile">
+                <div class="header-profile-summary"><b id="headerProfileName">Clinic Admin</b><small id="headerProfileRole">Clinic staff</small></div>
+                <button type="button" data-header-popover-action="settings">Clinic settings</button>
+                <button type="button" id="headerApiSignIn">Sign in to clinic API</button>
+                <button type="button" id="headerSignOut" class="hidden">Sign out</button>
+              </div>
+            </div>
           </div>
         </header>
 
@@ -95,15 +189,17 @@
           </section>
           <section class="view active" id="overview">
             <div class="welcome-row">
-              <div><p class="eyebrow" id="todayLabel">THURSDAY, NOVEMBER 12</p><h1>Good morning, Admin <span class="wave">✦</span></h1><p class="muted">Here’s what’s happening at your clinic today.</p></div>
+              <div><p class="eyebrow" id="todayLabel">THURSDAY, NOVEMBER 12</p><h1><span id="dashboardGreeting">Good morning, Admin</span> <span class="wave">✦</span></h1><p class="muted">Here’s what’s happening at your clinic today.</p></div>
               <div class="welcome-actions"><button class="button button-light" id="overviewPrint">Print report</button><button class="button button-primary" data-open-modal="patientModal">＋ Register patient</button></div>
             </div>
             <div class="notice-strip"><span class="notice-icon">✦</span><span><b>Your clinic at a glance</b><small>Patient, billing and medicine records are organized in one workspace.</small></span><button aria-label="Dismiss notice" id="dismissNotice">×</button></div>
-            <div class="stats-grid">
+            <div class="stats-grid overview-status-grid">
               <article class="stat-card"><div class="stat-top"><span>Total patients</span><span class="stat-icon blue">♙</span></div><strong id="totalPatients">0</strong><div class="stat-foot"><span class="stat-note">Registered records</span><span class="stat-change">All time</span></div></article>
-              <article class="stat-card"><div class="stat-top"><span>Appointments today</span><span class="stat-icon violet">▣</span></div><strong id="todayAppointments">0</strong><div class="stat-foot"><span class="stat-note">Scheduled visits</span><button class="text-button" data-go="appointments">View schedule →</button></div></article>
-              <article class="stat-card"><div class="stat-top"><span>Collected today</span><span class="stat-icon green">₹</span></div><strong id="todayRevenue">₹0</strong><div class="stat-foot"><span class="stat-note">Payments received</span><button class="text-button" data-go="billing">Open billing →</button></div></article>
-              <article class="stat-card"><div class="stat-top"><span>Low stock items</span><span class="stat-icon orange">✚</span></div><strong id="lowStockCount">0</strong><div class="stat-foot"><span class="stat-note">Below reorder level</span><button class="text-button" data-go="pharmacy">Review stock →</button></div></article>
+              <article class="stat-card"><div class="stat-top"><span>Waiting patients</span><span class="stat-icon orange">◷</span></div><strong id="waitingPatients">0</strong><div class="stat-foot"><span class="stat-note">Today’s queue</span></div></article>
+              <article class="stat-card"><div class="stat-top"><span>In consultation</span><span class="stat-icon violet">⚕</span></div><strong id="inConsultationPatients">0</strong><div class="stat-foot"><span class="stat-note">With a clinician now</span></div></article>
+              <article class="stat-card"><div class="stat-top"><span>Completed consultations</span><span class="stat-icon green">✓</span></div><strong id="completedConsultations">0</strong><div class="stat-foot"><span class="stat-note">Completed today</span></div></article>
+              <article class="stat-card"><div class="stat-top"><span>Pending lab reports</span><span class="stat-icon blue">▤</span></div><strong id="pendingLabReports">—</strong><div class="stat-foot"><span class="stat-note" id="pendingLabReportsNote">Lab status is not tracked</span></div></article>
+              <article class="stat-card"><div class="stat-top"><span>Today’s appointments</span><span class="stat-icon violet">▣</span></div><strong id="todayAppointments">0</strong><div class="stat-foot"><span class="stat-note">Scheduled visits</span><button class="text-button" data-go="appointments">View schedule →</button></div></article>
             </div>
             <div class="dashboard-grid">
               <article class="panel appointments-panel">
@@ -111,7 +207,7 @@
                 <div class="appointment-list" id="dashboardAppointments"></div>
               </article>
               <article class="panel stock-panel">
-                <div class="panel-heading"><div><h2>Medicine stock</h2><p>Inventory needing attention</p></div><button class="dots-button" aria-label="More options">•••</button></div>
+                <div class="panel-heading"><div><h2>Medicine stock</h2><p>Inventory needing attention</p></div><span class="low-stock-count"><b id="lowStockCount">0</b> low-stock</span></div>
                 <div id="dashboardStock"></div>
                 <button class="panel-link" data-go="pharmacy">Manage medicine inventory <span>→</span></button>
               </article>
@@ -121,11 +217,11 @@
               </article>
               <article class="panel billing-summary">
                 <div class="panel-heading"><div><h2>Billing snapshot</h2><p>Invoices and payments</p></div><button class="text-button" data-go="billing">Open billing →</button></div>
-                <div class="billing-snapshot"><div><span>Paid invoices</span><b id="paidInvoices">0</b></div><div><span>Outstanding balance</span><b id="outstandingBalance">₹0</b></div></div>
+                <div class="billing-snapshot"><div><span>Paid invoices</span><b id="paidInvoices">0</b></div><div><span>Outstanding balance</span><b id="outstandingBalance">₹0</b></div><div><span>Collected today</span><b id="todayRevenue">₹0</b></div></div>
                 <button class="button button-primary button-wide" data-open-modal="invoiceModal">＋ Create invoice</button>
               </article>
             </div>
-            <p class="data-caption" id="dashboardStorageCaption">Clinic records are stored in this browser on this device. This demo is not connected to the clinic API.</p>
+            <p class="data-caption" id="dashboardStorageCaption">Clinic records load from the authenticated clinic API after sign-in.</p>
           </section>
 
           <section class="view" id="patients">
@@ -133,7 +229,7 @@
             <nav class="patient-module-nav" aria-label="Patient management">
               <button type="button" class="active" aria-current="page">All patients</button>
               <button type="button" data-open-modal="patientModal">Add patient</button>
-              <span class="patient-module-nav-actions"><button class="button button-light button-small" type="button" id="openPatientDrafts">Registration drafts <span id="patientDraftCount">0</span></button></span>
+              <span class="patient-module-nav-actions"><button class="button button-light button-small" type="button" id="openPatientIntakeSubmissions">Pre-registration inbox <span id="patientIntakeCount">0</span></button><button class="button button-light button-small" type="button" id="sharePatientIntake">Share QR link</button><button class="button button-light button-small" type="button" id="openPatientDrafts">Registration drafts <span id="patientDraftCount">0</span></button></span>
             </nav>
             <div class="stats-grid compact-stats patient-dashboard-stats">
               <article class="stat-card"><div class="stat-top"><span>Total patients</span><span class="stat-icon blue">♙</span></div><strong id="patientPageTotal">0</strong><div class="stat-foot"><span class="stat-note">All registered records</span></div></article>
@@ -177,14 +273,23 @@
               <div class="empty-state hidden" id="patientQueueEmpty"><span>◷</span><b>No patients in today’s queue</b><p>Check in a scheduled appointment or add a walk-in patient.</p></div>
             </article>
             <article class="panel table-panel">
-              <div class="table-toolbar"><div><h2>Appointment schedule</h2><p>Upcoming and past visits</p></div><label class="table-search"><span>⌕</span><input id="appointmentSearch" placeholder="Search patient or doctor" /></label></div>
-              <div class="table-scroll"><table><thead><tr><th>Patient</th><th>Doctor</th><th>Department</th><th>Date & time</th><th>Visit reason</th><th>Status</th><th></th></tr></thead><tbody id="appointmentsTable"></tbody></table></div>
-              <div class="empty-state hidden" id="appointmentsEmpty"><span>▣</span><b>No appointments yet</b><p>Schedule a patient visit to see it here.</p></div>
+              <div class="table-toolbar"><div><h2>Appointment schedule</h2><p>Search and filter visits by patient, date, doctor, status, or department.</p></div></div>
+              <div class="appointment-filter-bar" role="search" aria-label="Filter appointment schedule">
+                <label class="appointment-filter-search">Patient or visit search<input id="appointmentSearch" type="search" placeholder="Name, Patient ID, mobile, doctor, or reason" aria-label="Search appointments by patient, ID, mobile, doctor, or reason" /></label>
+                <label>From date<input id="appointmentDateFrom" type="date" aria-label="Appointment start date" /></label>
+                <label>To date<input id="appointmentDateTo" type="date" aria-label="Appointment end date" /></label>
+                <label>Doctor<select id="appointmentDoctorFilter" aria-label="Filter appointments by doctor"><option value="">All doctors</option></select></label>
+                <label>Consultation status<select id="appointmentStatusFilter" aria-label="Filter appointments by consultation status"><option value="">All statuses</option><option>Scheduled</option><option>Checked in</option><option>In progress</option><option>Completed</option><option>Cancelled</option><option>No show</option></select></label>
+                <label>Department / service<select id="appointmentDepartmentFilter" aria-label="Filter appointments by department or service"><option value="">All departments</option></select></label>
+                <button class="button button-light button-small" id="clearAppointmentFilters" type="button">Clear filters</button>
+              </div>
+              <div class="table-scroll"><table><thead><tr><th>Patient details</th><th>Doctor</th><th>Department / service</th><th>Appointment</th><th>Visit reason</th><th>Consultation status</th><th>Actions</th></tr></thead><tbody id="appointmentsTable"></tbody></table></div>
+              <div class="empty-state hidden" id="appointmentsEmpty" aria-live="polite"><span>▣</span><b>No appointments yet</b><p>Schedule a patient visit to see it here.</p></div>
             </article>
           </section>
 
           <section class="view" id="doctor">
-            <div class="page-heading"><div><p class="eyebrow">DOCTOR WORKSPACE</p><h1>OPD queue · Today</h1><p class="muted">Checked-in patients appear here automatically. Select a patient to review their record and begin consultation.</p></div><div class="doctor-heading-actions"><div class="doctor-api-controls"><span id="doctorApiConnectionLabel" aria-live="polite">Demo mode</span><button class="button button-primary button-small" type="button" id="doctorApiConnectButton">Connect to clinic API</button><button class="button button-light button-small hidden" type="button" id="doctorApiDisconnectButton">Disconnect</button></div><span class="doctor-realtime-status" id="doctorRealtimeStatus" aria-live="polite">Automatic queue sync</span><button class="button button-light" type="button" id="refreshDoctorQueue">Refresh queue</button></div></div>
+            <div class="page-heading"><div><p class="eyebrow">DOCTOR WORKSPACE</p><h1>OPD queue · Today</h1><p class="muted"><b>Dr. C. Selvakumar</b> · MBBS, M.D.</p><p class="muted">Checked-in patients appear here automatically. Select a patient to review their record and begin consultation.</p></div><div class="doctor-heading-actions"><div class="doctor-api-controls"><span id="doctorApiConnectionLabel" aria-live="polite">Not connected to clinic API</span><button class="button button-primary button-small" type="button" id="doctorApiConnectButton">Connect to clinic API</button><button class="button button-light button-small hidden" type="button" id="doctorApiDisconnectButton">Disconnect</button></div><span class="doctor-realtime-status" id="doctorRealtimeStatus" aria-live="polite">Automatic queue sync</span><button class="button button-light" type="button" id="refreshDoctorQueue">Refresh queue</button></div></div>
             <div class="doctor-realtime-notifications" id="doctorRealtimeNotifications" aria-live="polite" aria-atomic="false"></div>
             <div class="doctor-workspace-layout">
               <aside class="doctor-queue-panel">
@@ -361,13 +466,13 @@
               <article class="pharmacy-card"><div class="table-scroll"><table><thead><tr><th>Order</th><th>Patient</th><th>Channel</th><th>Items</th><th>Total</th><th>Status</th><th>Actions</th></tr></thead><tbody id="pharmacyOrdersTable"></tbody></table></div><div class="empty-state hidden" id="pharmacyOrdersEmpty"><b>No pharmacy orders yet</b><p>Record an order received through your configured channel.</p></div></article>
             </div>
             <div class="pharmacy-tab-panel hidden" id="pharmacyPurchases" role="tabpanel">
-              <div class="pharmacy-heading"><div><p class="eyebrow">PROCUREMENT</p><div class="pharmacy-title" role="heading" aria-level="1">Purchases &amp; Suppliers</div><p class="muted">Purchase orders, partial goods receipts, and supplier records.</p></div><div class="table-actions"><button type="button" class="button button-light" data-new-supplier>＋ Add supplier</button><button type="button" class="button button-primary" data-new-purchase-order>＋ New purchase order</button></div></div>
+              <div class="pharmacy-heading"><div><p class="eyebrow">PROCUREMENT</p><div class="pharmacy-title" role="heading" aria-level="1">Purchases &amp; Suppliers</div><p class="muted">Purchase orders, partial goods receipts, and supplier records.</p><p class="muted">Reorder suggestions account for stock already on open orders. Review each draft and approve it before creating an order; nothing is sent automatically.</p></div><div class="table-actions"><button type="button" class="button button-light" data-new-supplier>＋ Add supplier</button><button type="button" class="button button-light" data-draft-low-stock>Suggest low-stock order</button><button type="button" class="button button-primary" data-new-purchase-order>＋ New purchase order</button></div></div>
               <div class="pharmacy-metric-row pharmacy-metric-row-secondary"><article class="pharmacy-metric-card"><span>Open Purchase Orders</span><b id="purchaseOpenCount">0</b><small>Orders awaiting full receipt</small></article><article class="pharmacy-metric-card"><span>Pending GRN</span><b id="purchasePendingLines">0</b><small>Lines awaiting receipt</small></article><article class="pharmacy-metric-card"><span>Outstanding (ordered)</span><b id="purchaseOutstandingValue">₹0.00</b><small>Value not yet received</small></article><article class="pharmacy-metric-card"><span>This Month Purchases</span><b id="purchaseMonthValue">₹0.00</b><small>Goods received this month</small></article></div>
               <article class="pharmacy-card"><div class="pharmacy-card-heading"><div><h2>Purchase orders</h2><p>Receipts update medicine stock and are recorded in stock history.</p></div></div><div class="table-scroll"><table><thead><tr><th>Order</th><th>Supplier</th><th>Created</th><th>Lines</th><th>Ordered</th><th>Status</th><th>Actions</th></tr></thead><tbody id="purchaseOrdersTable"></tbody></table></div><div class="empty-state hidden" id="purchaseOrdersEmpty"><b>No purchase orders yet</b><p>Add a supplier, then create an order for active inventory items.</p></div></article>
               <article class="pharmacy-card"><div class="pharmacy-card-heading"><div><h2>Suppliers</h2><p>Clinic suppliers and their purchase-order history.</p></div></div><div class="table-scroll"><table><thead><tr><th>Supplier</th><th>Contact</th><th>Phone</th><th>Orders</th><th>Status</th><th>Actions</th></tr></thead><tbody id="suppliersTable"></tbody></table></div><div class="empty-state hidden" id="suppliersEmpty"><b>No suppliers registered</b><p>Create a supplier record to place purchase orders.</p></div></article>
             </div>
             <div class="pharmacy-tab-panel hidden pharmacy-inventory" id="pharmacyInventory" role="tabpanel">
-              <div class="page-heading"><div><p class="eyebrow">PHARMACY INVENTORY</p><h1>Inventory &amp; Stock</h1><p class="muted">Add medicines, track quantities, prices and expiry dates.</p></div><button class="button button-primary" id="addMedicineButton" data-open-modal="medicineModal">＋ Add medicine</button></div>
+              <div class="page-heading"><div><p class="eyebrow">PHARMACY INVENTORY</p><h1>Inventory &amp; Stock</h1><p class="muted">Add medicines, track quantities, prices and expiry dates.</p></div><div class="table-actions inventory-actions"><button type="button" class="button button-light" id="importMedicineRateListButton">Import rate list</button><button type="button" class="button button-primary" id="addMedicineButton" data-open-modal="medicineModal">＋ Add medicine</button></div></div>
               <div class="stats-grid compact-stats"><article class="stat-card"><div class="stat-top"><span>Medicine products</span><span class="stat-icon blue">✚</span></div><strong id="medicineCount">0</strong><div class="stat-foot"><span class="stat-note">In inventory</span></div></article><article class="stat-card"><div class="stat-top"><span>Low stock</span><span class="stat-icon orange">!</span></div><strong id="medicineLowCount">0</strong><div class="stat-foot"><span class="stat-note">At or below reorder level</span></div></article><article class="stat-card"><div class="stat-top"><span>Inventory value</span><span class="stat-icon green">₹</span></div><strong id="inventoryValue">₹0</strong><div class="stat-foot"><span class="stat-note">Based on unit purchase cost</span></div></article></div>
               <article class="panel table-panel"><div class="table-toolbar"><div><h2>Medicine inventory</h2><p>Use stock controls when medicines arrive or are dispensed.</p></div><div class="table-actions"><label class="table-search"><span>⌕</span><input id="medicineSearch" placeholder="Search name, category, batch" /></label><select class="select-control" id="medicineStockFilter" aria-label="Filter medicine stock"><option value="">All stock</option><option value="low">Low stock</option><option value="expired">Expired / expiring</option></select></div></div><div class="table-scroll"><table><thead><tr><th>Medicine</th><th>Category</th><th>Batch / expiry</th><th>Quantity</th><th>Reorder at</th><th>Sell price</th><th>Status</th><th>Actions</th></tr></thead><tbody id="medicinesTable"></tbody></table></div><div class="empty-state hidden" id="medicinesEmpty"><span>✚</span><b>No medicines found</b><p>Add medicines to start managing your stock.</p></div></article>
             </div>
@@ -459,16 +564,308 @@
             </div>
           </section>
 
-          <section class="view" id="settings"><div class="page-heading"><div><p class="eyebrow">WORKSPACE</p><h1>Clinic settings</h1><p class="muted">Clinic details and clinician-approved vital reference ranges.</p></div></div><article class="panel settings-panel"><form id="settingsForm" class="form-grid"><label>Clinic name<input name="clinicName" maxlength="100" required /></label><label>Clinic phone<input name="phone" maxlength="30" /></label><label>Clinic email<input name="email" type="email" maxlength="120" /></label><label>Clinic address<input name="address" maxlength="200" /></label><label>Practitioner name<input name="practitioner" maxlength="100" placeholder="e.g. Dr. Meera Nair" /></label><label>Medical registration number<input name="registration" maxlength="60" /></label><label>Clinic tax / GST number<input name="taxId" maxlength="40" /></label><label>Currency<select name="currency"><option value="INR">Indian Rupee (₹)</option></select></label><label class="form-full">Invoice footer / payment terms<input name="invoiceFooter" maxlength="200" placeholder="e.g. Thank you. Payment due on receipt." /></label><div class="form-actions"><button class="button button-primary" type="submit">Save clinic details</button></div></form><div class="api-status-card" style="margin-top: 1.25rem; border: 1px solid #dfe7f3; border-radius: 16px; padding: 1rem 1.1rem; background: #f8fbff;"><div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;"><div><p class="eyebrow" style="margin-bottom: 0.25rem;">API CONNECTION</p><strong id="apiConnectionLabel">Local demo mode</strong></div><div style="display: flex; gap: 0.75rem; flex-wrap: wrap;"><button class="button button-primary" type="button" id="apiConnectButton">Connect to API</button><button class="button button-light hidden" type="button" id="apiDisconnectButton">Disconnect</button></div></div></div></article><article class="panel vital-reference-range-panel" id="vitalReferenceRangePanel"><div class="panel-heading"><div><h2>Age-specific vital reference ranges</h2><p>Only configured metrics are classified. Use clinic-approved values; no clinical defaults are supplied.</p></div><button class="button button-light button-small" type="button" id="addVitalReferenceRange">＋ Add range</button></div><div class="table-scroll"><table><thead><tr><th>Metric</th><th>Minimum age (years)</th><th>Maximum age (years)</th><th>Low threshold</th><th>High threshold</th><th>Unit</th><th>Remove</th></tr></thead><tbody id="vitalReferenceRangesBody"></tbody></table></div><p class="field-help">Age bounds are inclusive. The lower and upper thresholds are clinician-configured; values outside them are highlighted for review, not diagnosis.</p></article><p class="data-caption warning-caption">Important: live clinic settings and reference ranges require an administrator account. The application stores normalized readings and retains the original input units.</p></section>
+          <section class="view" id="team">
+            <div class="page-heading">
+              <div><p class="eyebrow">PEOPLE OPERATIONS</p><h1>Team &amp; Staff</h1><p class="muted">Manage clinic staff, access, attendance, leave and activity.</p></div>
+              <div class="team-heading-actions"><button class="button button-light" type="button" id="staffRefreshButton">Refresh</button><button class="button button-light" type="button" id="staffAddNurseButton">＋ Add Front Office + Nurse</button><button class="button button-primary" type="button" id="staffAddButton">＋ Add staff member</button></div>
+            </div>
+            <div class="stats-grid compact-stats team-summary">
+              <article class="stat-card"><div class="stat-top"><span>Total staff</span><span class="stat-icon blue">♟</span></div><strong id="staffTotalCount">—</strong></article>
+              <article class="stat-card"><div class="stat-top"><span>Active</span><span class="stat-icon green">✓</span></div><strong id="staffActiveCount">—</strong></article>
+              <article class="stat-card"><div class="stat-top"><span>Login enabled</span><span class="stat-icon violet">⌑</span></div><strong id="staffLoginCount">—</strong></article>
+              <article class="stat-card"><div class="stat-top"><span>Today's attendance</span><span class="stat-icon orange">◷</span></div><strong id="staffAttendanceCount">—</strong></article>
+            </div>
+            <div class="team-tabs" role="tablist" aria-label="Team management sections">
+              <button type="button" class="team-tab active" role="tab" aria-selected="true" data-staff-tab="members">Members</button>
+              <button type="button" class="team-tab" role="tab" aria-selected="false" data-staff-tab="roles">Roles &amp; permissions</button>
+              <button type="button" class="team-tab" role="tab" aria-selected="false" data-staff-tab="attendance">Attendance</button>
+              <button type="button" class="team-tab" role="tab" aria-selected="false" data-staff-tab="leave">Leave</button>
+              <button type="button" class="team-tab" role="tab" aria-selected="false" data-staff-tab="activity">Activity log</button>
+            </div>
+            <article class="panel table-panel team-panel" data-staff-panel="members">
+              <div class="table-toolbar">
+                <div><h2>Staff directory</h2><p id="staffMemberCount">Loading staff records…</p></div>
+                <div class="table-actions">
+                  <label class="table-search"><span>⌕</span><input id="staffSearch" type="search" placeholder="Search name, ID, email or mobile" aria-label="Search staff" /></label>
+                  <select class="select-control" id="staffStatusFilter" aria-label="Filter by staff status"><option value="">All statuses</option><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="SUSPENDED">Suspended</option></select>
+                  <select class="select-control" id="staffRoleFilter" aria-label="Filter by role"><option value="">All roles</option></select>
+                  <select class="select-control" id="staffDepartmentFilter" aria-label="Filter by department"><option value="">All departments</option><option>Administration</option><option>Front Office</option><option>Clinical</option><option>Nursing</option><option>Pharmacy</option><option>Laboratory</option><option>Accounts</option><option>Operations</option><option>Other</option></select>
+                </div>
+              </div>
+              <div class="table-scroll"><table><thead><tr><th>Employee ID</th><th>Staff member</th><th>Role / department</th><th>Employment</th><th>Status</th><th>Login access</th><th>Actions</th></tr></thead><tbody id="staffMembersBody"></tbody></table></div>
+              <div class="team-pagination"><span id="staffPageLabel">Page 1</span><div><button class="button button-light button-small" type="button" id="staffPreviousPage">Previous</button><button class="button button-light button-small" type="button" id="staffNextPage">Next</button></div></div>
+              <div class="empty-state hidden" id="staffMembersEmpty"><span>♟</span><b>No staff members found</b><p>Adjust your filters or add a new staff profile.</p></div>
+            </article>
+            <article class="panel team-panel hidden" data-staff-panel="roles">
+              <div class="panel-heading"><div><h2>Roles &amp; permissions</h2><p>Clinic-scoped access templates and custom roles.</p></div><button class="button button-primary button-small" type="button" id="staffAddRoleButton">＋ Create role</button></div>
+              <div class="team-role-list" id="staffRoleList"></div>
+            </article>
+            <article class="panel table-panel team-panel hidden" data-staff-panel="attendance">
+              <div class="table-toolbar"><div><h2>Attendance</h2><p>Record daily status and working times for active staff.</p></div><div class="table-actions"><label class="staff-date-filter">Date<input type="date" id="staffAttendanceDate" /></label><button class="button button-light button-small" type="button" id="staffAttendanceLeaveShortcut">Leave</button><button class="button button-light button-small" type="button" id="staffAttendancePayrollShortcut">Payroll</button></div></div>
+              <div class="team-attendance-summary" id="staffAttendanceSummary"></div>
+              <div class="table-scroll"><table><thead><tr><th>Staff</th><th>Role</th><th>Status</th><th>Check in</th><th>Check out</th><th>Hours</th><th>Actions</th></tr></thead><tbody id="staffAttendanceBody"></tbody></table></div>
+              <div class="empty-state hidden" id="staffAttendanceEmpty"><span>◷</span><b>No attendance records</b><p>Attendance is recorded for active staff on the selected date.</p></div>
+              <div class="attendance-save-row"><button class="button button-primary" type="button" id="staffSaveAttendanceButton">Save Attendance</button></div>
+            </article>
+            <article class="panel table-panel team-panel hidden" data-staff-panel="leave">
+              <div class="table-toolbar"><div><h2>Leave requests</h2><p>Review and track staff leave requests.</p></div><div class="table-actions"><label class="staff-date-filter">From<input type="date" id="staffLeaveFrom" /></label><label class="staff-date-filter">To<input type="date" id="staffLeaveTo" /></label><button class="button button-light button-small" type="button" id="staffLeaveFilterButton">Apply</button><select class="select-control" id="staffLeaveStatusFilter" aria-label="Filter leave requests"><option value="">All requests</option><option value="PENDING">Pending</option><option value="APPROVED">Approved</option><option value="REJECTED">Rejected</option><option value="CANCELLED">Cancelled</option></select><button class="button button-primary button-small" type="button" id="staffRequestLeaveButton">＋ Request leave</button></div></div>
+              <div class="table-scroll"><table><thead><tr><th>Staff member</th><th>Leave type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead><tbody id="staffLeaveBody"></tbody></table></div>
+              <div class="empty-state hidden" id="staffLeaveEmpty"><span>▤</span><b>No leave requests</b><p>Requests will appear here when submitted.</p></div>
+            </article>
+            <article class="panel table-panel team-panel hidden" data-staff-panel="activity">
+              <div class="table-toolbar"><div><h2>Staff activity</h2><p>Administrative events with sensitive clinical details excluded.</p></div><div class="table-actions"><label class="staff-date-filter">From<input type="date" id="staffActivityFrom" /></label><label class="staff-date-filter">To<input type="date" id="staffActivityTo" /></label><button class="button button-light button-small" type="button" id="staffActivityFilterButton">Apply</button></div></div>
+              <div class="table-scroll"><table><thead><tr><th>Date &amp; time</th><th>Staff</th><th>Action</th><th>Record</th></tr></thead><tbody id="staffActivityBody"></tbody></table></div>
+              <div class="empty-state hidden" id="staffActivityEmpty"><span>◷</span><b>No activity in this period</b><p>Staff changes and access events will be recorded here.</p></div>
+            </article>
+            <p class="data-caption warning-caption team-api-notice hidden" id="staffApiNotice">Connect to the clinic API and sign in to load persistent staff data. Changes are never stored only in this browser.</p>
+          </section>
+
+          <section class="view finance-view" id="finance">
+            <div class="page-heading finance-heading">
+              <div><p class="eyebrow">CLINIC FINANCE</p><h1>Finance</h1><p class="muted">Confirmed collections, expenses, accounts and payroll.</p></div>
+              <div class="finance-heading-actions"><label class="finance-month-control">Month<input id="financeMonth" type="month" /></label><button class="button button-light" type="button" id="financeAddEntryButton">＋ Add entry</button><button class="button button-primary" type="button" id="financeAddExpenseButton">＋ Add expense</button></div>
+            </div>
+            <nav class="finance-tabs" role="tablist" aria-label="Finance sections">
+              <button type="button" role="tab" class="finance-tab active" aria-selected="true" data-finance-tab="overview">Overview</button>
+              <button type="button" role="tab" class="finance-tab" aria-selected="false" data-finance-tab="ledger">Ledger Entries</button>
+              <button type="button" role="tab" class="finance-tab" aria-selected="false" data-finance-tab="expenses">Expenses</button>
+              <button type="button" role="tab" class="finance-tab" aria-selected="false" data-finance-tab="office-expenses">Office Expenses</button>
+              <button type="button" role="tab" class="finance-tab" aria-selected="false" data-finance-tab="payroll">Payroll</button>
+              <button type="button" role="tab" class="finance-tab" aria-selected="false" data-finance-tab="accounts">Accounts</button>
+            </nav>
+            <p class="warning-caption finance-api-notice hidden" id="financeApiNotice">Connect to the clinic API and sign in to load persistent financial data. Local totals are not shown.</p>
+            <div class="finance-panel" data-finance-panel="overview">
+              <div class="finance-kpis">
+                <article class="finance-kpi finance-kpi-primary"><span>Net profit <small id="financePeriodLabel"></small></span><strong id="financeNetProfit">—</strong><small>Confirmed income less confirmed expenses</small></article>
+                <article class="finance-kpi"><span>Income</span><strong class="finance-positive" id="financeIncome">—</strong><small>This month · confirmed receipts</small></article>
+                <article class="finance-kpi"><span>Expenses</span><strong class="finance-negative" id="financeExpenses">—</strong><small>This month · confirmed expenses</small></article>
+                <article class="finance-kpi"><span>Cash &amp; bank balance</span><strong id="financeAccountBalance">—</strong><small>Opening balances plus confirmed ledger</small></article>
+              </div>
+              <div class="finance-account-strip" id="financeAccountStrip"></div>
+              <div class="finance-overview-grid">
+                <article class="panel finance-chart-panel"><div class="panel-heading"><div><h2>Income vs Expense</h2><p>Last six months · confirmed transactions only</p></div><div class="finance-chart-legend"><span><i class="income-dot"></i>Income</span><span><i class="expense-dot"></i>Expense</span></div></div><div id="financeTrendChart" class="finance-trend-chart" role="img" aria-label="Income and expenses over the last six months"></div></article>
+                <article class="panel finance-heads-panel"><div class="panel-heading"><div><h2>Income by head</h2><p>Confirmed receipts this month</p></div></div><div id="financeIncomeHeads" class="finance-head-list"></div><div class="finance-section-rule"></div><div class="panel-heading"><div><h2>Expense by head</h2><p>Confirmed expenses this month</p></div></div><div id="financeExpenseHeads" class="finance-head-list"></div></article>
+                <article class="panel finance-doctor-panel"><div class="panel-heading"><div><h2>Doctor-wise consultation revenue</h2><p>Payments received against clinical encounters this month</p></div></div><div class="table-scroll"><table><thead><tr><th>Doctor</th><th>Confirmed revenue</th></tr></thead><tbody id="financeDoctorRevenueBody"></tbody></table></div><div class="empty-state hidden" id="financeDoctorRevenueEmpty"><b>No consultation payments this month</b></div></article>
+              </div>
+            </div>
+            <div class="finance-panel hidden" data-finance-panel="ledger">
+              <div class="panel table-panel finance-table-panel"><div class="table-toolbar"><div><h2>Ledger entries</h2><p>Confirmed amounts affect reports and account balances; pending entries do not.</p></div><div class="table-actions"><select class="select-control" id="financeLedgerType" aria-label="Filter by transaction type"><option value="">All types</option><option value="INCOME">Income</option><option value="EXPENSE">Expense</option></select><select class="select-control" id="financeLedgerStatus" aria-label="Filter by transaction status"><option value="">All statuses</option><option value="CONFIRMED">Confirmed</option><option value="PENDING">Pending</option></select><select class="select-control" id="financeLedgerAccount" aria-label="Filter by account"><option value="">All accounts</option></select><button class="button button-primary button-small" type="button" data-finance-open-entry>＋ Add entry</button></div></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Type</th><th>Head</th><th>Account</th><th>Reference</th><th>Status</th><th>Amount</th><th>Action</th></tr></thead><tbody id="financeLedgerBody"></tbody></table></div><div class="empty-state hidden" id="financeLedgerEmpty"><b>No ledger entries for this month</b><p>Confirmed payments and recorded entries appear here.</p></div><div class="team-pagination finance-pagination"><span id="financeLedgerPageLabel">0 entries</span><div><button class="button button-light button-small" type="button" data-finance-page="ledger" data-direction="-1">Previous</button><button class="button button-light button-small" type="button" data-finance-page="ledger" data-direction="1">Next</button></div></div></div>
+            </div>
+            <div class="finance-panel hidden" data-finance-panel="expenses">
+              <div class="finance-expense-summary"><article class="finance-kpi finance-kpi-expense"><span>Total expenses <small id="financeExpensePeriodLabel"></small></span><strong id="financeExpensePanelTotal">—</strong><small id="financeExpenseEntryCount">Confirmed entries only</small></article><article class="panel finance-heads-card"><div class="panel-heading"><div><h2>By category</h2><p>Confirmed expenses for the selected month</p></div></div><div id="financeExpenseCategoryList" class="finance-head-list"></div></article></div>
+              <article class="panel table-panel finance-table-panel"><div class="table-toolbar"><div><h2>Expenses</h2><p>Pending entries are excluded from the financial totals until confirmed.</p></div><div class="table-actions"><select class="select-control" id="financeExpenseAccount" aria-label="Filter expenses by account"><option value="">All accounts</option></select><button class="button button-primary button-small" type="button" data-finance-open-expense>＋ Add expense</button></div></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Account</th><th>Status</th><th>Amount</th><th>Action</th></tr></thead><tbody id="financeExpensesBody"></tbody></table></div><div class="empty-state hidden" id="financeExpensesEmpty"><b>No expenses recorded for this month</b><p>Record an expense when a payment is made.</p></div><div class="team-pagination finance-pagination"><span id="financeExpensesPageLabel">0 entries</span><div><button class="button button-light button-small" type="button" data-finance-page="expenses" data-direction="-1">Previous</button><button class="button button-light button-small" type="button" data-finance-page="expenses" data-direction="1">Next</button></div></div></article>
+            </div>
+            <div class="finance-panel hidden" data-finance-panel="office-expenses">
+              <article class="panel table-panel finance-table-panel"><div class="table-toolbar"><div><h2>Office Expenses</h2><p>Track rent, utilities, supplies and other operating costs.</p></div><div class="table-actions"><button class="button button-primary button-small" type="button" data-finance-open-expense>＋ Add office expense</button></div></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Account</th><th>Status</th><th>Amount</th><th>Action</th></tr></thead><tbody id="financeOfficeExpensesBody"></tbody></table></div><div class="empty-state hidden" id="financeOfficeExpensesEmpty"><b>No office expenses for this month</b><p>Office expense entries are stored in the shared finance ledger.</p></div><div class="team-pagination finance-pagination"><span id="financeOfficeExpensesPageLabel">0 entries</span><div><button class="button button-light button-small" type="button" data-finance-page="office-expenses" data-direction="-1">Previous</button><button class="button button-light button-small" type="button" data-finance-page="office-expenses" data-direction="1">Next</button></div></div></article>
+            </div>
+            <div class="finance-panel hidden" data-finance-panel="payroll">
+              <div class="finance-payroll-heading"><div><button class="button button-light button-small" type="button" id="financeAttendanceShortcut">← Attendance</button><p class="eyebrow">STAFF PAYROLL</p><h2>Payroll · <span id="financePayrollMonthLabel"></span></h2></div></div>
+              <div class="finance-kpis finance-payroll-kpis"><article class="finance-kpi"><span>Total payroll (net)</span><strong id="financePayrollTotal">—</strong></article><article class="finance-kpi"><span>Paid this month</span><strong class="finance-positive" id="financePayrollPaid">—</strong></article><article class="finance-kpi"><span>Outstanding</span><strong class="finance-negative" id="financePayrollOutstanding">—</strong></article></div>
+              <article class="panel table-panel finance-table-panel"><div class="table-toolbar"><div><h2>Staff salary</h2><p>Leave deduction uses approved unpaid leave plus recorded absence and half-days. Each payment creates one confirmed expense.</p></div></div><div class="table-scroll"><table class="finance-payroll-table"><thead><tr><th>Staff</th><th>Base</th><th>Allowances</th><th>Deductions</th><th>Leave / LWP</th><th>Net pay</th><th>Status</th><th>Actions</th></tr></thead><tbody id="financePayrollBody"></tbody></table></div><div class="empty-state hidden" id="financePayrollEmpty"><b>No active staff to pay</b><p>Active staff profiles appear here.</p></div></article>
+            </div>
+            <div class="finance-panel hidden" data-finance-panel="accounts">
+              <article class="panel table-panel finance-table-panel"><div class="table-toolbar"><div><h2>Accounts</h2><p>Balances equal opening balance plus confirmed income less confirmed expenses.</p></div><div class="table-actions"><button class="button button-primary button-small" type="button" id="financeAddAccountButton">＋ Add account</button></div></div><div class="table-scroll"><table><thead><tr><th>Account</th><th>Type</th><th>Opening balance</th><th>Current balance</th><th>Status</th></tr></thead><tbody id="financeAccountsBody"></tbody></table></div></article>
+            </div>
+          </section>
+
+          <section class="view" id="activity">
+            <div class="page-heading">
+              <div><p class="eyebrow">ADMIN ACCOUNTABILITY</p><h1>Activity Monitoring</h1><p class="muted">Review authenticated employee actions and structured change history.</p></div>
+              <button class="button button-light" type="button" id="activityRefreshButton">Refresh</button>
+            </div>
+            <div class="stats-grid compact-stats team-summary">
+              <article class="stat-card"><div class="stat-top"><span>Activities today</span><span class="stat-icon blue">◉</span></div><strong id="activityTodayCount">—</strong></article>
+              <article class="stat-card"><div class="stat-top"><span>Failed today</span><span class="stat-icon orange">!</span></div><strong id="activityFailedCount">—</strong></article>
+              <article class="stat-card"><div class="stat-top"><span>Permission changes</span><span class="stat-icon violet">⌑</span></div><strong id="activityPermissionCount">—</strong></article>
+            </div>
+            <article class="panel table-panel">
+              <div class="table-toolbar">
+                <div><h2>Clinic activity</h2><p id="activityResultCount">Sign in as an administrator to load records.</p></div>
+                <div class="table-actions">
+                  <label class="table-search"><span>⌕</span><input id="activitySearch" type="search" placeholder="Employee, ID, patient or reference" /></label>
+                  <select class="select-control" id="activityModuleFilter" aria-label="Filter by module"><option value="">All modules</option><option value="patients">Patients</option><option value="billing">Billing</option><option value="finance">Finance</option><option value="pharmacy">Pharmacy</option><option value="staff">Staff</option><option value="auth">Security</option></select>
+                  <button class="button button-light button-small" type="button" id="activityFilterButton">Apply</button>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table><thead><tr><th>Date &amp; time</th><th>Employee</th><th>Module</th><th>Action</th><th>Record reference</th><th>Result</th><th>Details</th></tr></thead><tbody id="activityTableBody"></tbody></table>
+              </div>
+              <div class="team-pagination"><span id="activityPageLabel">Page 1</span><div><button class="button button-light button-small" type="button" id="activityPreviousPage">Previous</button><button class="button button-light button-small" type="button" id="activityNextPage">Next</button></div></div>
+            </article>
+          </section>
+
+          <section class="view" id="form-options">
+            <div class="page-heading">
+              <div><p class="eyebrow">ADMINISTRATION</p><h1>Form options</h1><p class="muted">Manage the clinic-specific suggestions and tags used in patient and prescription forms.</p></div>
+            </div>
+            <article class="panel form-options-panel" id="clinicFormOptionsPanel">
+              <div class="panel-heading">
+                <div><h2>Editable form choices</h2><p>Changes apply to new entries. Existing patient and prescription records are not rewritten.</p></div>
+              </div>
+              <div class="form-options-list-picker">
+                <label for="clinicFormOptionList">Option list</label>
+                <select id="clinicFormOptionList" class="select-control">
+                  <option value="allergies">Known allergies</option>
+                  <option value="chronicConditions">Chronic conditions</option>
+                  <option value="familyHistoryConditions">Family medical history</option>
+                  <option value="personalHistory">Personal history</option>
+                  <option value="prescriptionFrequencies">Prescription frequency patterns</option>
+                  <option value="frequencySuggestions">Frequency suggestions</option>
+                  <option value="prescriptionInstructions">Prescription instructions</option>
+                </select>
+                <p class="field-help">Frequency patterns are suggestions only; dose and schedule calculations remain unchanged.</p>
+              </div>
+              <form id="clinicFormOptionAddForm" class="form-options-add">
+                <label id="clinicFormOptionValueField" class="hidden">Value<input id="clinicFormOptionValue" maxlength="120" autocomplete="off" placeholder="e.g. 1-0-1" /></label>
+                <label><span id="clinicFormOptionLabelCaption">Option</span><input id="clinicFormOptionLabel" maxlength="120" autocomplete="off" placeholder="Enter an option" required /></label>
+                <button class="button button-light" type="submit">＋ Add option</button>
+              </form>
+              <div class="table-scroll">
+                <table class="form-options-table">
+                  <thead id="clinicFormOptionsHead"></thead>
+                  <tbody id="clinicFormOptionsBody"></tbody>
+                </table>
+              </div>
+              <div class="form-options-save">
+                <p class="field-help">Turn off an option to hide it from new forms while preserving existing records. <span id="clinicFormOptionsStatus" aria-live="polite">All changes saved</span></p>
+                <button class="button button-primary" id="saveClinicFormOptions" type="button">Save options</button>
+              </div>
+            </article>
+          </section>
+          <section class="view" id="settings"><div class="page-heading"><div><p class="eyebrow">WORKSPACE</p><h1>Clinic settings</h1><p class="muted">Clinic details and clinician-approved vital reference ranges.</p></div></div><article class="panel settings-panel"><form id="settingsForm" class="form-grid"><label>Clinic name<input name="clinicName" maxlength="100" required /></label><label>Clinic phone<input name="phone" maxlength="30" /></label><label>Clinic email<input name="email" type="email" maxlength="120" /></label><label>Clinic address<input name="address" maxlength="200" /></label><label>Practitioner name<input name="practitioner" maxlength="100" placeholder="e.g. Dr. Meera Nair" /></label><label>Medical registration number<input name="registration" maxlength="60" /></label><label>Clinic tax / GST number<input name="taxId" maxlength="40" /></label><label>Clinic time zone<input name="timezone" maxlength="100" placeholder="Asia/Kolkata" /></label><label>Currency<select name="currency"><option value="INR">Indian Rupee (₹)</option></select></label><label class="form-full">Invoice footer / payment terms<input name="invoiceFooter" maxlength="200" placeholder="e.g. Thank you. Payment due on receipt." /></label><div class="form-actions"><button class="button button-primary" type="submit">Save clinic details</button></div></form><div class="api-status-card" style="margin-top: 1.25rem; border: 1px solid #dfe7f3; border-radius: 16px; padding: 1rem 1.1rem; background: #f8fbff;"><div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;"><div><p class="eyebrow" style="margin-bottom: 0.25rem;">API CONNECTION</p><strong id="apiConnectionLabel">Checking clinic API connection...</strong></div><div style="display: flex; gap: 0.75rem; flex-wrap: wrap;"><button class="button button-primary" type="button" id="apiConnectButton">Connect to API</button><button class="button button-light hidden" type="button" id="apiDisconnectButton">Disconnect</button></div></div></div></article><article class="panel vital-reference-range-panel" id="vitalReferenceRangePanel"><div class="panel-heading"><div><h2>Age-specific vital reference ranges</h2><p>Only configured metrics are classified. Use clinic-approved values; no clinical defaults are supplied.</p></div><button class="button button-light button-small" type="button" id="addVitalReferenceRange">＋ Add range</button></div><div class="table-scroll"><table><thead><tr><th>Metric</th><th>Minimum age (years)</th><th>Maximum age (years)</th><th>Low threshold</th><th>High threshold</th><th>Unit</th><th>Remove</th></tr></thead><tbody id="vitalReferenceRangesBody"></tbody></table></div><p class="field-help">Age bounds are inclusive. The lower and upper thresholds are clinician-configured; values outside them are highlighted for review, not diagnosis.</p></article><p class="data-caption warning-caption">Important: clinic settings and reference ranges require an administrator account. The application stores normalized readings and retains the original input units.</p></section>
         </div>
       </main>
     </div>
 
+    <div class="modal-backdrop hidden" id="financeEntryModal" role="dialog" aria-modal="true" aria-labelledby="financeEntryModalTitle">
+      <div class="modal">
+        <div class="modal-header"><div><p class="eyebrow">LEDGER ENTRY</p><h2 id="financeEntryModalTitle">Add finance entry</h2><p class="patient-modal-description">Entries remain pending until confirmed; only confirmed entries affect totals.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+        <form id="financeEntryForm" class="form-grid">
+          <label>Type <span>*</span><select name="entryType" id="financeEntryType" required><option value="INCOME">Income</option><option value="EXPENSE">Expense</option></select></label>
+          <label>Category <span>*</span><select name="category" id="financeEntryCategory" required></select></label>
+          <label>Account <span>*</span><select name="accountId" id="financeEntryAccount" required></select></label>
+          <label>Amount (₹) <span>*</span><input name="amount" type="number" min="0.01" step="0.01" required /></label>
+          <label>Date <span>*</span><input name="entryDate" type="date" required /></label>
+          <label>Reference<input name="reference" maxlength="120" /></label>
+          <label class="form-full">Description <span>*</span><input name="description" maxlength="240" required /></label>
+          <div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Save pending entry</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop hidden" id="financeAccountModal" role="dialog" aria-modal="true" aria-labelledby="financeAccountModalTitle">
+      <div class="modal">
+        <div class="modal-header"><div><p class="eyebrow">FINANCE ACCOUNTS</p><h2 id="financeAccountModalTitle">Add account</h2><p class="patient-modal-description">Use the opening balance only for the verified balance at setup.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+        <form id="financeAccountForm" class="form-grid">
+          <label class="form-full">Account name <span>*</span><input name="name" maxlength="80" required /></label>
+          <label>Account type <span>*</span><select name="accountType" required><option value="CASH">Cash</option><option value="BANK">Bank</option><option value="OTHER">Other</option></select></label>
+          <label>Opening balance (₹)<input name="openingBalance" type="number" step="0.01" value="0" /></label>
+          <div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Save account</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop hidden" id="payrollPaymentModal" role="dialog" aria-modal="true" aria-labelledby="payrollPaymentModalTitle">
+      <div class="modal">
+        <div class="modal-header"><div><p class="eyebrow">PAYROLL PAYMENT</p><h2 id="payrollPaymentModalTitle">Pay staff salary</h2><p class="patient-modal-description">Confirming this payment creates one expense and updates the account balance.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+        <form id="payrollPaymentForm" class="form-grid">
+          <input type="hidden" name="payrollId" />
+          <label class="form-full">Pay from account <span>*</span><select name="accountId" required></select></label>
+          <div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Confirm salary payment</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop hidden" id="staffMemberModal" role="dialog" aria-modal="true" aria-labelledby="staffMemberModalTitle">
+      <div class="modal team-modal staff-member-drawer">
+        <div class="modal-header"><div><p class="eyebrow">STAFF DIRECTORY</p><h2 id="staffMemberModalTitle">Add staff member</h2><p class="patient-modal-description">Add a staff profile and configure role-based access.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+        <form id="staffMemberForm" class="staff-member-form">
+          <input type="hidden" name="id" />
+          <div class="staff-drawer-content">
+            <section class="staff-form-section">
+              <div class="staff-section-heading"><h3>Personal details</h3><span>Required fields are marked *</span></div>
+              <div class="staff-drawer-grid">
+                <label>First name <span>*</span><input name="firstName" autocomplete="given-name" required maxlength="80" /></label>
+                <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" /></label>
+                <label>Mobile number <span>*</span><input name="phone" type="tel" autocomplete="tel" required maxlength="25" /></label>
+                <label>Email<input name="email" type="email" autocomplete="email" maxlength="120" /></label>
+              </div>
+            </section>
+            <section class="staff-form-section">
+              <div class="staff-section-heading"><h3>Work details</h3><span>Position and clinic access</span></div>
+              <div class="staff-drawer-grid">
+                <label>Job title <span>*</span><input name="jobTitle" required maxlength="100" placeholder="e.g. Front desk executive" /></label>
+                <label>Department <span>*</span><select name="department" required><option value="Administration">Administration</option><option value="Front Office">Front Office</option><option value="Clinical">Clinical</option><option value="Nursing">Nursing</option><option value="Pharmacy">Pharmacy</option><option value="Laboratory">Laboratory</option><option value="Accounts">Accounts</option><option value="Operations">Operations</option><option value="Other">Other</option></select></label>
+                <label>Role <span>*</span><select name="roleId" required></select></label>
+                <label>Joining date <span>*</span><input name="joiningDate" type="date" required /></label>
+              </div>
+              <p class="staff-role-guidance">The selected role controls this staff member’s module permissions. Manage permissions in Team &amp; Staff → Roles.</p>
+            </section>
+            <section class="staff-form-section staff-login-section">
+              <label class="staff-login-option"><input name="loginAccess" type="checkbox" /> <span><strong>Enable login access</strong><small>Send a one-time invitation so this staff member can set their password.</small></span></label>
+              <p class="field-help">Invitation links expire after 7 days. Staff set their own password; administrators cannot view it.</p>
+              <fieldset id="staffAdditionalRolesSection" class="staff-additional-roles hidden">
+                <legend>Additional portal access</legend>
+                <p class="field-help">Choose additional portal roles for this staff login. For one Admin + Doctor login, select Doctor here. Front Office + Nurse includes both areas; when it is the primary role, it appears selected and cannot be added twice.</p>
+                <div id="staffAdditionalRoles"></div>
+              </fieldset>
+            </section>
+            <button type="button" class="staff-fields-toggle" aria-expanded="false" aria-controls="staffAdvancedFields">Show more fields <span aria-hidden="true">⌄</span></button>
+            <div class="staff-advanced-fields hidden" id="staffAdvancedFields">
+              <section class="staff-form-section">
+                <div class="staff-section-heading"><h3>Additional details</h3><span>Optional profile information</span></div>
+                <div class="staff-drawer-grid">
+                  <label>Date of birth<input name="dateOfBirth" type="date" /></label>
+                  <label>Gender<select name="gender"><option value="">Not specified</option><option value="FEMALE">Female</option><option value="MALE">Male</option><option value="OTHER">Other</option><option value="UNSPECIFIED">Unspecified</option></select></label>
+                  <label class="staff-drawer-full">Address<input name="address" autocomplete="street-address" maxlength="500" /></label>
+                  <label>Reporting manager<select name="reportingManagerId"><option value="">No manager</option></select></label>
+                  <label>Employment type <span>*</span><select name="employmentType" required><option value="FULL_TIME">Full-time</option><option value="PART_TIME">Part-time</option><option value="CONTRACT">Contract</option><option value="TEMPORARY">Temporary</option></select></label>
+                  <label>Status<select name="status"><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="SUSPENDED">Suspended</option></select></label>
+                </div>
+              </section>
+              <section class="staff-form-section">
+                <div class="staff-section-heading"><h3>Signature</h3><span>Optional</span></div>
+                <p class="field-help">Draw a signature below or upload a PNG, JPEG or WebP image (max 1 MB).</p>
+                <img id="staffSignaturePreview" class="staff-signature-preview hidden" alt="Saved staff signature" />
+                <canvas id="staffSignatureCanvas" class="staff-signature-canvas" width="520" height="140" aria-label="Draw staff signature"></canvas>
+                <div class="staff-signature-actions">
+                  <label class="staff-signature-upload">Upload signature<input id="staffSignatureFile" type="file" accept="image/png,image/jpeg,image/webp" /></label>
+                  <button type="button" class="button button-light" id="staffSignatureClear">Clear signature</button>
+                </div>
+                <input type="hidden" name="signatureDataUrl" />
+                <input type="hidden" name="signatureChanged" value="false" />
+              </section>
+            </div>
+          </div>
+          <div class="staff-drawer-footer"><button type="button" class="button button-light" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save staff member</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop hidden" id="staffRoleModal" role="dialog" aria-modal="true" aria-labelledby="staffRoleModalTitle">
+      <div class="modal modal-wide team-modal">
+        <div class="modal-header"><div><p class="eyebrow">ACCESS CONTROL</p><h2 id="staffRoleModalTitle">Create custom role</h2><p class="patient-modal-description">Set the permission matrix for this clinic role.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+        <form id="staffRoleForm">
+          <input type="hidden" name="id" />
+          <label class="staff-role-name">Role name <span>*</span><input name="name" required minlength="2" maxlength="60" /></label>
+          <div class="staff-permission-matrix-wrap"><table class="staff-permission-matrix"><thead><tr><th>Module</th><th>View</th><th>Create</th><th>Edit</th><th>Delete</th><th>Manage</th></tr></thead><tbody id="staffPermissionMatrix"></tbody></table></div>
+          <div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save role</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop hidden" id="staffLeaveModal" role="dialog" aria-modal="true" aria-labelledby="staffLeaveModalTitle">
+      <div class="modal team-modal">
+        <div class="modal-header"><div><p class="eyebrow">TIME OFF</p><h2 id="staffLeaveModalTitle">Request leave</h2><p class="patient-modal-description">Submit a date range and reason for review.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+        <form id="staffLeaveForm" class="form-grid">
+          <label>Leave type <span>*</span><select name="leaveType" required><option value="CASUAL">Casual</option><option value="SICK">Sick</option><option value="EARNED">Earned</option><option value="EMERGENCY">Emergency</option><option value="UNPAID">Unpaid</option><option value="OTHER">Other</option></select></label>
+          <label>Start date <span>*</span><input name="startDate" type="date" required /></label>
+          <label>End date <span>*</span><input name="endDate" type="date" required /></label>
+          <label class="form-full">Reason <span>*</span><textarea name="reason" rows="3" maxlength="2000" required></textarea></label>
+          <div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Submit request</button></div>
+        </form>
+      </div>
+    </div>
     <div class="modal-backdrop hidden" id="patientModal" role="dialog" aria-modal="true" aria-labelledby="patientModalTitle">
       <div class="modal modal-patient patient-registration-modal">
         <div class="modal-header patient-registration-header">
-          <div><button type="button" class="patient-back-link" data-close-modal>← Back to all patients</button><p class="eyebrow">PATIENT REGISTRATION</p><h2 id="patientModalTitle">Register patient</h2><p class="patient-modal-description">Enter accurate details to create a secure, permanent patient record.</p></div>
-          <button class="modal-close" type="button" data-close-modal aria-label="Close">×</button>
+          <div><button type="button" class="patient-back-link" data-close-modal>← Back to all patients</button><p class="eyebrow">PATIENT REGISTRATION</p><h2 id="patientModalTitle">New Patient Registration</h2><p class="patient-modal-description">Add accurate patient details. Fields marked * are required.</p></div>
+          <div class="patient-registration-header-actions"><button class="button button-primary" type="submit" form="patientForm" name="saveAction" value="save" data-save-action="save" data-patient-save-button aria-label="Save from header">Save Patient</button><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
         </div>
         <form id="patientForm" class="patient-registration-form">
           <input type="hidden" name="id" />
@@ -478,22 +875,23 @@
           <input type="hidden" name="profilePhotoDataUrl" />
           <div class="patient-registration-layout">
             <aside class="patient-registration-aside">
-              <div class="patient-photo-card">
+              <div class="patient-photo-card" id="patientPhotoDropzone" tabindex="0" aria-describedby="patientPhotoCaption">
                 <div class="patient-photo-preview" id="patientPhotoPreview"><span id="patientPhotoInitials">PT</span></div>
                 <h3 id="patientPhotoName">New patient</h3>
-                <p id="patientPhotoCaption">Add a clear profile photo</p>
+                <p id="patientPhotoCaption" aria-live="polite">Add a clear profile photo</p>
                 <label class="button button-light patient-photo-upload" for="patientPhotoFile">Upload photo</label>
                 <input id="patientPhotoFile" name="profilePhotoFile" type="file" accept="image/jpeg,image/png,image/webp" />
                 <button class="patient-photo-remove hidden" type="button" id="removePatientPhoto">Remove photo</button>
-                <small>JPG, PNG or WebP · optimized to a small thumbnail</small>
+                <small>JPG, PNG or WebP · up to 10 MB · drag and drop or browse</small>
               </div>
               <div class="patient-quick-info">
                 <h3>Quick information</h3>
-                <div><small>Patient ID</small><strong id="patientCodePreview">Assigned automatically</strong></div>
+                <div><small>UHID</small><strong id="patientCodePreview">Assigned automatically</strong></div>
                 <div><small>Registration date</small><strong id="patientRegistrationPreview">Today</strong></div>
                 <div><small>Age</small><strong id="patientAgePreview" aria-live="polite">Calculated from date of birth</strong></div>
                 <div><small>Patient type</small><strong id="patientTypePreview">New patient</strong></div>
               </div>
+              <div class="patient-registration-tip"><b>Quick tip</b><p>Enter a date of birth or age. If both are supplied, age is calculated from date of birth.</p></div>
               <div class="patient-registration-alert"><b>Privacy reminder</b><p>Confirm sensitive information with the patient before saving.</p></div>
             </aside>
             <div class="patient-registration-main">
@@ -503,47 +901,50 @@
                   <label>First name <span>*</span><input name="firstName" required minlength="2" maxlength="120" autocomplete="given-name" list="patientNameSuggestions" placeholder="First name" aria-describedby="patientNameError" /><small id="patientNameError" class="patient-field-error hidden" aria-live="polite"></small><datalist id="patientNameSuggestions"></datalist></label>
                   <label>Last name<input name="lastName" maxlength="120" autocomplete="family-name" placeholder="Last name" /></label>
                   <label>Date of birth<input name="dob" type="date" autocomplete="bday" /></label>
-                  <label>Gender <span>*</span><select name="gender" required><option value="">Select gender</option><option>Female</option><option>Male</option><option>Other</option><option>Unspecified</option></select></label>
-                  <label>Blood group<select name="bloodGroup"><option value="">Not provided</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select></label>
-                  <label>Marital status<select name="maritalStatus"><option value="">Not provided</option><option>Single</option><option>Married</option><option>Divorced</option><option>Widowed</option><option>Prefer not to say</option></select></label>
-                  <label>Relation to account<select name="relationToAccount"><option value="">Self / not specified</option><option>Self</option><option>Child</option><option>Spouse</option><option>Parent</option><option>Other dependent</option></select></label>
+                  <label>Age<input name="ageAtRegistration" type="number" min="0" max="130" step="1" inputmode="numeric" placeholder="Enter age" aria-describedby="patientAgeHelp" /><small id="patientAgeHelp">Age is calculated when date of birth is entered.</small></label>
+                  <label>Gender <span>*</span><select name="gender" required><option value="">Select gender</option><option>Female</option><option>Male</option><option>Other</option><option value="Unspecified">Prefer not to say</option></select></label>
+                  <label>Blood group<select name="bloodGroup"><option value="">Not provided</option><option>Unknown</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select></label>
+                  <label>Marital status<select name="maritalStatus"><option value="">Not provided</option><option>Single</option><option>Married</option><option>Divorced</option><option>Widowed</option><option>Other</option><option>Prefer not to say</option></select></label>
+                  <label>Relation to account<select name="relationToAccount"><option value="">Self / not specified</option><option>Self</option><option>Spouse</option><option>Father</option><option>Mother</option><option>Son</option><option>Daughter</option><option>Brother</option><option>Sister</option><option>Other dependent</option></select></label>
                   <div id="patientDuplicateWarning" class="patient-duplicate-warning hidden patient-form-full" role="alert"></div>
                 </div>
               </section>
               <section class="patient-form-step patient-form-section-card" data-patient-step-panel="1">
                 <div class="patient-form-section"><span>02</span><div><h3>Contact details</h3><p>Use current contact information for appointment and care coordination.</p></div></div>
                 <div class="patient-registration-fields">
-                  <label>Mobile number <span>*</span><input name="phone" type="tel" required maxlength="20" pattern="(?:\+91[\s-]?)?[6-9](?:[\s-]?[0-9]){9}" inputmode="tel" autocomplete="tel" list="patientPhoneSuggestions" placeholder="+91 98765 43210" aria-describedby="patientPhoneError" /><small id="patientPhoneError" class="patient-field-error hidden" aria-live="polite"></small><datalist id="patientPhoneSuggestions"></datalist></label>
-                  <label>Email address<input name="email" type="email" maxlength="120" autocomplete="email" placeholder="name@example.com" /></label>
-                  <label class="patient-form-full">Address<input name="address" maxlength="500" autocomplete="street-address" placeholder="House number, street and area" /></label>
-                  <label>City<input name="city" maxlength="100" autocomplete="address-level2" placeholder="City" /></label>
-                  <label>State<input name="state" maxlength="100" autocomplete="address-level1" placeholder="State" /></label>
-                  <label>Pincode<input name="postalCode" inputmode="numeric" maxlength="10" pattern="[A-Za-z0-9 -]{0,10}" autocomplete="postal-code" placeholder="Postal code" /></label>
+                  <label>Mobile number <span>*</span><input name="phone" type="tel" required maxlength="20" pattern="(?:\+91(?:\s|-)?)?[6-9](?:(?:\s|-)?[0-9]){9}" inputmode="tel" autocomplete="tel" list="patientPhoneSuggestions" placeholder="+91 98765 43210" aria-describedby="patientPhoneError" /><small id="patientPhoneError" class="patient-field-error hidden" aria-live="polite"></small><datalist id="patientPhoneSuggestions"></datalist></label>
+                  <label data-registration-optional>Email address<input name="email" type="email" maxlength="120" autocomplete="email" placeholder="name@example.com" /></label>
+                  <label class="patient-form-full" data-registration-optional>Address<input name="address" maxlength="500" autocomplete="street-address" placeholder="House number, street and area" /></label>
+                  <label data-registration-optional>City<input name="city" maxlength="100" autocomplete="address-level2" placeholder="City" /></label>
+                  <label data-registration-optional>State<input name="state" maxlength="100" autocomplete="address-level1" placeholder="State" /></label>
+                  <label data-registration-optional>Pincode<input name="postalCode" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="postal-code" placeholder="6-digit pincode" /></label>
                 </div>
               </section>
               <section class="patient-form-step patient-form-section-card" data-patient-step-panel="2">
                 <div class="patient-form-section"><span>03</span><div><h3>Medical information</h3><p>Record known alerts and existing health context; visit details remain in the clinical timeline.</p></div></div>
                 <div class="patient-registration-fields">
-                  <label class="patient-form-full">Known allergies<textarea name="notes" rows="2" maxlength="2000" placeholder="Known allergies and reactions"></textarea></label>
-                  <label class="patient-form-full">Chronic conditions<textarea name="medicalHistory" rows="2" maxlength="4000" placeholder="Long-term conditions and relevant medical history"></textarea></label>
-                  <label class="patient-form-full">Current medications<textarea name="currentMedications" rows="2" maxlength="4000" placeholder="Current medicines, if known"></textarea></label>
-                  <label>Occupation<input name="occupation" maxlength="120" placeholder="Occupation" /></label>
-                  <label>Preferred language<input name="preferredLanguage" maxlength="80" placeholder="e.g. Tamil, English" /></label>
-                  <label class="patient-form-full">Previous treatment / surgery<textarea name="surgicalHistory" rows="2" maxlength="4000" placeholder="Relevant previous treatment or surgery"></textarea></label>
-                  <label class="patient-form-full">Family medical history<textarea name="familyHistory" rows="2" maxlength="4000" placeholder="Relevant family conditions and relationship"></textarea></label>
+                  <div class="patient-tag-field patient-form-full"><label for="patientAllergies">Known allergies</label><div class="patient-medical-tags" data-patient-tag-group="notes"><button type="button" data-patient-medical-tag data-field="notes" data-value="Penicillin" aria-pressed="false">Penicillin</button><button type="button" data-patient-medical-tag data-field="notes" data-value="Sulfa drugs" aria-pressed="false">Sulfa drugs</button><button type="button" data-patient-medical-tag data-field="notes" data-value="Latex" aria-pressed="false">Latex</button><button type="button" data-patient-medical-tag data-field="notes" data-value="Seasonal" aria-pressed="false">Seasonal</button></div><textarea id="patientAllergies" name="notes" rows="2" maxlength="2000" placeholder="Select tags or type allergies and reactions"></textarea><small>Selected tags can be removed by selecting them again.</small></div>
+                  <div class="patient-tag-field patient-form-full"><label for="patientConditions">Chronic conditions</label><div class="patient-medical-tags" data-patient-tag-group="medicalHistory"><button type="button" data-patient-medical-tag data-field="medicalHistory" data-value="Diabetes" aria-pressed="false">Diabetes</button><button type="button" data-patient-medical-tag data-field="medicalHistory" data-value="Hypertension" aria-pressed="false">Hypertension</button><button type="button" data-patient-medical-tag data-field="medicalHistory" data-value="Asthma" aria-pressed="false">Asthma</button><button type="button" data-patient-medical-tag data-field="medicalHistory" data-value="Heart disease" aria-pressed="false">Heart disease</button><button type="button" data-patient-medical-tag data-field="medicalHistory" data-value="Thyroid condition" aria-pressed="false">Thyroid condition</button></div><textarea id="patientConditions" name="medicalHistory" rows="2" maxlength="4000" placeholder="Select tags or add other relevant health information"></textarea><small>Tags are optional; add custom details in the box.</small></div>
+                  <label class="patient-form-full" data-registration-optional>Current medications<textarea name="currentMedications" rows="2" maxlength="4000" placeholder="Current medicines, if known"></textarea></label>
+                  <label data-registration-optional>Occupation<input name="occupation" maxlength="120" placeholder="Occupation" /></label>
+                  <label data-registration-optional>Preferred language<input name="preferredLanguage" maxlength="80" placeholder="e.g. Tamil, English" /></label>
+                  <label class="patient-form-full" data-registration-optional>Previous treatment / surgery<textarea name="surgicalHistory" rows="2" maxlength="4000" placeholder="Relevant previous treatment or surgery"></textarea></label>
+                  <div class="patient-tag-field patient-form-full" data-registration-optional><label for="patientFamilyHistory">Family medical history</label><div class="patient-medical-tags" data-patient-tag-group="familyHistory"><button type="button" data-patient-medical-tag data-field="familyHistory" data-value="Diabetes" aria-pressed="false">Diabetes</button><button type="button" data-patient-medical-tag data-field="familyHistory" data-value="Heart disease" aria-pressed="false">Heart disease</button><button type="button" data-patient-medical-tag data-field="familyHistory" data-value="Hypertension" aria-pressed="false">Hypertension</button><button type="button" data-patient-medical-tag data-field="familyHistory" data-value="Cancer" aria-pressed="false">Cancer</button></div><textarea id="patientFamilyHistory" name="familyHistory" rows="2" maxlength="4000" placeholder="Select tags or note the relative and condition"></textarea></div>
+                  <div class="patient-tag-field patient-form-full" data-registration-optional><label for="patientPersonalHistory">Personal history</label><div class="patient-medical-tags" data-patient-tag-group="personalHistory"><button type="button" data-patient-medical-tag data-field="personalHistory" data-value="Never smoked" aria-pressed="false">Never smoked</button><button type="button" data-patient-medical-tag data-field="personalHistory" data-value="Former smoker" aria-pressed="false">Former smoker</button><button type="button" data-patient-medical-tag data-field="personalHistory" data-value="Current smoker" aria-pressed="false">Current smoker</button><button type="button" data-patient-medical-tag data-field="personalHistory" data-value="No alcohol" aria-pressed="false">No alcohol</button></div><textarea id="patientPersonalHistory" name="personalHistory" rows="2" maxlength="4000" placeholder="Lifestyle and personal health context"></textarea></div>
                 </div>
               </section>
               <section class="patient-form-step patient-form-section-card" data-patient-step-panel="3">
-                <div class="patient-form-section"><span>04</span><div><h3>Emergency contact &amp; insurance</h3><p>Optional information to help coordinate care and coverage.</p></div></div>
-                <div class="patient-registration-fields">
+                <div class="patient-form-section"><span>04</span><div><h3>Emergency contact &amp; insurance</h3><p>Optional information to help coordinate care and coverage.</p></div><button type="button" class="patient-emergency-toggle" id="togglePatientEmergencyFields" aria-expanded="false" aria-controls="patientEmergencyFields">＋ Add details</button></div>
+                <div class="patient-registration-fields hidden" id="patientEmergencyFields">
                   <label>Emergency contact name<input name="emergencyContactName" maxlength="160" placeholder="Contact name" /></label>
                   <label>Relationship<input name="emergencyContactRelationship" maxlength="80" placeholder="Relationship to patient" /></label>
-                  <label>Emergency phone<input name="emergencyPhone" type="tel" maxlength="20" pattern="(?:\+91[\s-]?)?[6-9](?:[\s-]?[0-9]){9}" inputmode="tel" placeholder="+91 98765 43210" /></label>
+                  <label>Emergency phone<input name="emergencyPhone" type="tel" maxlength="20" pattern="(?:\+91(?:\s|-)?)?[6-9](?:(?:\s|-)?[0-9]){9}" inputmode="tel" placeholder="+91 98765 43210" /></label>
                   <label>Insurance provider<input name="insuranceProvider" maxlength="160" placeholder="Provider or scheme" /></label>
                   <label>Policy number<input name="insuranceNumber" maxlength="80" placeholder="Policy number" /></label>
                   <label>Sum insured (₹)<input name="insuranceSumInsured" type="number" min="0" max="9999999999" step="0.01" placeholder="0.00" /></label>
                 </div>
               </section>
+              <button type="button" class="patient-show-fields" id="togglePatientOptionalFields" aria-expanded="false" aria-controls="patientForm">Show all fields</button>
             </div>
           </div>
           <div class="patient-form-footer">
@@ -551,9 +952,29 @@
             <button type="button" class="button button-light" id="savePatientDraft">Save draft</button>
             <button class="button button-light" type="submit" name="saveAction" value="continue" data-save-action="continue">Save &amp; open profile</button>
             <button class="button button-light" type="submit" name="saveAction" value="assign" data-save-action="assign">Save &amp; assign doctor</button>
-            <button class="button button-primary" type="submit" name="saveAction" value="save">Save patient</button>
+            <button class="button button-primary" type="submit" name="saveAction" value="save" data-patient-save-button>Save Patient</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <div class="modal-backdrop hidden" id="patientRegistrationSuccess" role="dialog" aria-modal="true" aria-labelledby="patientRegistrationSuccessTitle">
+      <div class="modal patient-registration-success-modal">
+        <button class="modal-close" type="button" data-close-modal aria-label="Close">×</button>
+        <div class="patient-success-icon" aria-hidden="true">✓</div>
+        <p class="eyebrow">PATIENT REGISTRATION</p>
+        <h2 id="patientRegistrationSuccessTitle">Patient registered successfully</h2>
+        <p class="patient-success-description">The patient record is saved and ready for clinic workflows.</p>
+        <dl class="patient-success-details">
+          <div><dt>Patient name</dt><dd id="registeredPatientName">—</dd></div>
+          <div><dt>UHID</dt><dd id="registeredPatientCode">—</dd></div>
+          <div><dt>Mobile number</dt><dd id="registeredPatientPhone">—</dd></div>
+        </dl>
+        <div class="patient-success-actions">
+          <button type="button" class="button button-primary" id="viewRegisteredPatient">View Patient Profile</button>
+          <button type="button" class="button button-light" id="registerAnotherPatient">Register Another Patient</button>
+          <button type="button" class="button button-light" id="goToPatientList">Go to Patient List</button>
+        </div>
       </div>
     </div>
 
@@ -565,6 +986,24 @@
       </div>
     </div>
 
+      <div class="modal-backdrop hidden" id="patientIntakeShareModal" role="dialog" aria-modal="true" aria-labelledby="patientIntakeShareTitle">
+        <div class="modal patient-intake-share-modal">
+          <div class="modal-header"><div><p class="eyebrow">MOBILE PRE-REGISTRATION</p><h2 id="patientIntakeShareTitle">Share registration link</h2><p class="muted">Patients can scan this QR or open the link. Staff review every submission before creating a patient record.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+          <div class="patient-intake-qr" id="patientIntakeQr" aria-label="QR code for patient pre-registration"></div>
+          <label class="patient-intake-link-label" for="patientIntakeLink">Registration link</label>
+          <div class="patient-intake-link-row"><input id="patientIntakeLink" type="url" readonly /><button class="button button-light" id="copyPatientIntakeLink" type="button">Copy link</button></div>
+          <div class="form-actions"><button class="button button-light" id="printPatientIntakeQr" type="button">Print QR</button><button class="button button-primary" id="nativeSharePatientIntake" type="button">Share</button></div>
+        </div>
+      </div>
+
+      <div class="modal-backdrop hidden" id="patientIntakeSubmissionsModal" role="dialog" aria-modal="true" aria-labelledby="patientIntakeSubmissionsTitle">
+        <div class="modal modal-wide">
+          <div class="modal-header"><div><p class="eyebrow">PATIENT INTAKE</p><h2 id="patientIntakeSubmissionsTitle">Online pre-registrations</h2><p class="muted">Review contact details and convert submissions into staff registration drafts. No patient record is created until staff saves it.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div>
+          <div id="patientIntakeSubmissionsList" class="patient-intake-submissions-list" aria-live="polite"></div>
+          <div class="form-actions"><button class="button button-light" type="button" data-close-modal>Close</button></div>
+        </div>
+      </div>
+
     <div class="modal-backdrop hidden" id="patientProfileModal" role="dialog" aria-modal="true" aria-labelledby="patientProfileTitle">
       <div class="modal modal-wide patient-profile-modal">
         <div class="modal-header"><div><p class="eyebrow">PATIENT PROFILE</p><h2 id="patientProfileTitle">Patient profile</h2><p id="patientProfileSubtitle" class="patient-modal-description"></p></div><button class="modal-close" data-close-modal aria-label="Close">×</button></div>
@@ -575,7 +1014,7 @@
     <div class="modal-backdrop hidden" id="medicineModal" role="dialog" aria-modal="true" aria-labelledby="medicineModalTitle"><div class="modal"><div class="modal-header"><div><p class="eyebrow">PHARMACY STOCK</p><h2 id="medicineModalTitle">Add medicine</h2></div><button class="modal-close" data-close-modal aria-label="Close">×</button></div><form id="medicineForm" class="form-grid"><input type="hidden" name="id" /><label>Medicine name <span>*</span><input name="name" required maxlength="120" /></label><label>Category<input name="category" maxlength="60" placeholder="e.g. Antibiotic" /></label><label>Brand<input name="brand" maxlength="100" /></label><label>Manufacturer<input name="manufacturer" maxlength="160" /></label><label>Strength / product size<input name="productSize" maxlength="100" placeholder="e.g. 500 mg, 10 tablets" /></label><label>Supplier<input name="supplier" maxlength="160" /></label><label>Batch number<input name="batch" maxlength="40" /></label><label>Expiry date<input name="expiry" type="date" /></label><label>Quantity in stock <span>*</span><input name="quantity" type="number" min="0" step="1" required /></label><label>Reorder level<input name="reorder" type="number" min="0" step="1" value="10" /></label><label>Purchase cost / unit (₹) <span>*</span><input name="cost" type="number" min="0" step="0.01" required /></label><label>Selling price / unit (₹) <span>*</span><input name="price" type="number" min="0" step="0.01" required /></label><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save medicine</button></div></form></div></div>
 
     <div class="modal-backdrop hidden" id="supplierModal" role="dialog" aria-modal="true" aria-labelledby="supplierModalTitle"><div class="modal"><div class="modal-header"><div><p class="eyebrow">SUPPLIER DIRECTORY</p><h2 id="supplierModalTitle">Add supplier</h2></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form id="supplierForm" class="form-grid"><label class="form-full">Supplier name <span>*</span><input name="name" maxlength="160" required /></label><label>Contact person<input name="contactName" maxlength="120" /></label><label>Phone<input name="phone" maxlength="40" /></label><label>Email<input name="email" type="email" maxlength="160" /></label><label>Tax / GST ID<input name="taxId" maxlength="40" /></label><label class="form-full">Address<textarea name="address" rows="2" maxlength="400"></textarea></label><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save supplier</button></div></form></div></div>
-    <div class="modal-backdrop hidden" id="purchaseOrderModal" role="dialog" aria-modal="true" aria-labelledby="purchaseOrderModalTitle"><div class="modal modal-wide"><div class="modal-header"><div><p class="eyebrow">PROCUREMENT</p><h2 id="purchaseOrderModalTitle">New purchase order</h2><p class="patient-modal-description">Choose active medicine batches already in inventory. Goods receipts add stock and retain an audit trail.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form id="purchaseOrderForm"><div class="form-grid"><label>Supplier <span>*</span><select name="supplierId" required></select></label><label>Expected delivery<input name="expectedAt" type="date" /></label><label class="form-full">Notes<input name="notes" maxlength="500" /></label></div><div class="invoice-items-heading"><div><h3>Order lines</h3></div><button type="button" class="button button-light button-small" id="addPurchaseOrderLine">＋ Add medicine</button></div><div class="invoice-lines purchase-order-lines" id="purchaseOrderLines"></div><p class="muted" id="purchaseOrderTotal">Order total: ₹0.00</p><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Create purchase order</button></div></form></div></div>
+    <div class="modal-backdrop hidden" id="purchaseOrderModal" role="dialog" aria-modal="true" aria-labelledby="purchaseOrderModalTitle"><div class="modal modal-wide"><div class="modal-header"><div><p class="eyebrow">PROCUREMENT</p><h2 id="purchaseOrderModalTitle">New purchase order</h2><p class="patient-modal-description">Choose an active supplier and review all medicine quantities. This creates an order only after you confirm; it does not send an order to the supplier.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form id="purchaseOrderForm"><div class="form-grid"><label>Supplier <span>*</span><select name="supplierId" required></select></label><label>Expected delivery<input name="expectedAt" type="date" /></label><label class="form-full">Notes<input name="notes" maxlength="500" /></label></div><div class="invoice-items-heading"><div><h3>Order lines</h3></div><button type="button" class="button button-light button-small" id="addPurchaseOrderLine">＋ Add medicine</button></div><div class="invoice-lines purchase-order-lines" id="purchaseOrderLines"></div><p class="muted" id="purchaseOrderTotal">Order total: ₹0.00</p><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Create purchase order</button></div></form></div></div>
     <div class="modal-backdrop hidden" id="purchaseReceiptModal" role="dialog" aria-modal="true" aria-labelledby="purchaseReceiptModalTitle"><div class="modal modal-wide"><div class="modal-header"><div><p class="eyebrow">GOODS RECEIPT</p><h2 id="purchaseReceiptModalTitle">Receive stock</h2><p class="patient-modal-description">Record only quantities physically received. Partial receipts are supported.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form id="purchaseReceiptForm"><input type="hidden" name="purchaseOrderId" /><input type="hidden" name="idempotencyKey" /><label>Supplier document / invoice number<input name="supplierDocumentNumber" maxlength="100" /></label><div id="purchaseReceiptLines" class="purchase-receipt-lines"></div><label>Receipt notes<input name="notes" maxlength="500" /></label><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Receive selected quantities</button></div></form></div></div>
     <div class="modal-backdrop hidden" id="pharmacyOrderModal" role="dialog" aria-modal="true" aria-labelledby="pharmacyOrderModalTitle"><div class="modal modal-wide"><div class="modal-header"><div><p class="eyebrow">PHARMACY ORDER</p><h2 id="pharmacyOrderModalTitle">Record external order</h2><p class="patient-modal-description">Staff-entered orders from phone, website, or messaging channels. Stock is not reserved or deducted here; create the invoice separately in clinic billing.</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form id="pharmacyOrderForm"><div class="form-grid"><label class="form-full">Registered patient <span>*</span><select name="patientId" required></select></label><label>Order channel<select name="channel"><option value="PHONE">Phone</option><option value="WEBSITE">Website</option><option value="MESSAGING">Messaging</option><option value="OTHER">Other</option></select></label><label class="form-full">Order notes<input name="notes" maxlength="500" /></label></div><div class="invoice-items-heading"><div><h3>Requested medicines</h3></div><button type="button" class="button button-light button-small" id="addPharmacyOrderLine">＋ Add medicine</button></div><div class="invoice-lines purchase-order-lines" id="pharmacyOrderLines"></div><p class="muted" id="pharmacyOrderTotal">Order estimate: ₹0.00</p><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Record order</button></div></form></div></div>
 
@@ -638,13 +1077,13 @@
               <label>Respiratory rate (breaths/min)<input name="respiratoryRateBpm" type="number" min="0" max="200" step="1" inputmode="numeric" /><small data-vital-status="respiratoryRateBpm">Not recorded</small></label>
               <label>SpO2 (%)<input name="spo2Percent" type="number" min="0" max="100" step="0.1" /><small data-vital-status="spo2Percent">Not recorded</small></label>
               <div class="checkin-unit-field">
-                <label>Height input unit<select name="heightUnit"><option value="CENTIMETERS">Centimeters (cm)</option><option value="FEET_INCHES">Feet &amp; inches</option></select></label>
                 <div id="checkInHeightCmFields"><label>Height (cm)<input name="heightValue" type="number" min="20" max="300" step="0.1" /></label></div>
+                <label>Height input unit<select name="heightUnit"><option value="CENTIMETERS">Centimeters (cm)</option><option value="FEET_INCHES">Feet &amp; inches</option></select></label>
                 <div id="checkInHeightFeetFields" class="hidden"><label>Feet<input name="heightFeet" type="number" min="0" max="8" step="1" /></label><label>Inches<input name="heightInches" type="number" min="0" max="11.9" step="0.1" /></label></div>
                 <small id="checkInHeightConversion" class="field-help">Equivalent height appears here.</small><small data-vital-status="heightCm">Not recorded</small>
               </div>
               <div class="checkin-unit-field">
-                <label>Weight<input name="weightValue" type="number" min="0.1" max="1000" step="0.1" /></label>
+                <label>Weight (kg)<input name="weightValue" type="number" min="0.1" max="1000" step="0.1" /></label>
                 <label>Weight input unit<select name="weightUnit"><option value="KILOGRAMS">Kilograms (kg)</option><option value="POUNDS">Pounds (lb)</option></select></label>
                 <small id="checkInWeightConversion" class="field-help">Equivalent weight appears here.</small><small data-vital-status="weightKg">Not recorded</small>
               </div>
@@ -1039,7 +1478,7 @@
             <label class="form-full">Medicines prescribed<textarea name="medications" rows="2" maxlength="8000" placeholder="Medicine, dose, frequency and duration if known"></textarea></label>
             <label class="form-full">Tests / investigations<textarea name="investigations" rows="2" maxlength="8000" placeholder="Tests performed or results provided"></textarea></label>
             <label class="form-full">Additional notes<textarea name="notes" rows="3" maxlength="8000" placeholder="Other relevant details; distinguish patient-reported information from documents"></textarea></label>
-            <label class="form-full">Attach report or document<input name="attachment" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,image/gif,text/plain,.pdf,.png,.jpg,.jpeg,.webp,.gif,.txt" /><small class="field-help">PDF, PNG, JPEG, WebP, GIF or UTF-8 text · up to 2 MB. Use synthetic files only in demo mode.</small></label>
+            <label class="form-full">Attach report or document<input name="attachment" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,image/gif,text/plain,.pdf,.png,.jpg,.jpeg,.webp,.gif,.txt" /><small class="field-help">PDF, PNG, JPEG, WebP, GIF or UTF-8 text · up to 2 MB.</small></label>
             <div class="form-full external-record-current-file" id="externalRecordCurrentFile"></div>
             <label class="form-full external-record-remove-file hidden" id="externalRecordRemoveFileLabel"><input name="removeAttachment" type="checkbox" /> Remove the current attachment</label>
           </div>
@@ -1049,6 +1488,7 @@
     </div>
 
     <div class="modal-backdrop hidden" id="inventoryHistoryModal" role="dialog" aria-modal="true" aria-labelledby="inventoryHistoryTitle"><div class="modal modal-wide"><div class="modal-header"><div><p class="eyebrow">INVENTORY AUDIT TRAIL</p><h2 id="inventoryHistoryTitle">Stock movement history</h2></div><button class="modal-close" data-close-modal aria-label="Close">×</button></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Movement</th><th>Change</th><th>Balance</th><th>Recorded by</th><th>Details</th></tr></thead><tbody id="inventoryHistoryTable"></tbody></table></div><div class="empty-state hidden" id="inventoryHistoryEmpty"><b>No stock movements recorded</b><p>Opening stock and future changes will appear here.</p></div></div></div>
+    <div class="modal-backdrop hidden" id="medicineRateImportModal" role="dialog" aria-modal="true" aria-labelledby="medicineRateImportTitle"><div class="modal modal-wide medicine-rate-import-modal"><div class="modal-header"><div><p class="eyebrow">SPREADSHEET IMPORT</p><h2 id="medicineRateImportTitle">Review medicine rate list</h2><p class="muted" id="medicineRateImportSummary">Checking the current inventory…</p></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><p class="warning-caption">New products will be added with zero stock. MRP is used as the selling price and the latest invoice rate as purchase cost. Existing matching items will be skipped, not changed.</p><div class="table-scroll medicine-rate-import-table-wrap"><table class="medicine-rate-import-table"><thead><tr><th>Product / pack</th><th>MRP / sell</th><th>Latest cost</th><th>Invoice rate history</th><th>Import status</th></tr></thead><tbody id="medicineRateImportRows"></tbody></table></div><form id="medicineRateImportForm" class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary" id="confirmMedicineRateImportButton">Import items</button></form></div></div>
 
     <div class="modal-backdrop hidden" id="clinicServiceModal" role="dialog" aria-modal="true" aria-labelledby="clinicServiceModalTitle"><div class="modal"><div class="modal-header"><div><p class="eyebrow">CLINIC SERVICE MASTER</p><h2 id="clinicServiceModalTitle">Add clinic service</h2></div><button class="modal-close" type="button" data-close-modal aria-label="Close">×</button></div><form id="clinicServiceForm" class="form-grid"><input type="hidden" name="id" /><label>Service code <span>*</span><input name="code" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,39}" /></label><label>Service name <span>*</span><input name="name" required maxlength="120" /></label><label>Price (₹) <span>*</span><input name="price" type="number" min="0" max="9999999999.99" step="0.01" required /></label><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Cancel</button><button type="submit" class="button button-primary">Save service</button></div></form></div></div>
     <div class="modal-backdrop hidden" id="prescriptionDetailsModal" role="dialog" aria-modal="true" aria-labelledby="prescriptionDetailsTitle"><div class="modal modal-wide"><div class="modal-header"><div><p class="eyebrow">PRESCRIPTION DETAILS</p><h2 id="prescriptionDetailsTitle">Prescription</h2><p class="muted" id="prescriptionDetailsSubtitle"></p></div><button class="modal-close" data-close-modal aria-label="Close">×</button></div><div id="prescriptionDetailsContent"></div></div></div>
@@ -1060,7 +1500,11 @@
     <div class="modal-backdrop hidden" id="invoiceVoidModal" role="dialog" aria-modal="true" aria-labelledby="invoiceVoidTitle"><div class="modal"><div class="modal-header"><div><p class="eyebrow">INVOICE CORRECTION</p><h2 id="invoiceVoidTitle">Void unpaid invoice</h2></div><button class="modal-close" data-close-modal aria-label="Close">×</button></div><form id="invoiceVoidForm" class="form-grid"><input type="hidden" name="invoiceId" /><p class="form-full field-help">Voiding preserves the invoice and its audit history. Recorded payments are not refundable through this action, and inventory movements are not reversed.</p><label class="form-full">Reason <span>*</span><textarea name="reason" rows="3" minlength="3" maxlength="500" required placeholder="Explain why this unpaid invoice is being voided"></textarea></label><div class="form-actions"><button type="button" class="button button-light" data-close-modal>Keep invoice</button><button type="submit" class="button button-primary">Void invoice</button></div></form></div></div>
     <div class="toast hidden" id="toast" role="status"></div>
     <div id="printRoot" class="print-root"></div>
-    <script src="api-config.js?v=20261125-two-workstations-v1"></script>
-    <script src="clinic.js?v=20261127-front-office-vitals-validation-v1"></script>
+    <script src="api-config.js?v=20261214-local-api-v1"></script>
+    <script src="assets/qrcode.min.js"></script>
+    <script src="medicine-rate-import-data.js?v=20261214-v1"></script>
+    <script src="clinic.js?v=20261214-medicine-rate-import-v1"></script>
+    <script src="clinic-overhaul.js?v=20261129-v1"></script>
+    <script src="csk-premium.js?v=20261214-premium-v1"></script>
   </body>
 </html>

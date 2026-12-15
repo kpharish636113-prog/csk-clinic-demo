@@ -1,9 +1,45 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
-  "buildCommand": "npx prisma generate --schema=apps/api/prisma/schema.prisma && npm run build --workspace @csk-clinic/api && VITE_API_URL=/api VITE_DEMO_EMAIL=demo@cskclinic.example.com npm run build:web",
+  "buildCommand": "npx prisma generate --config apps/api/prisma.config.ts && npm run build --workspace @csk-clinic/api && VITE_API_URL=/api npm run build:web",
   "outputDirectory": "apps/web/dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/[...path]" }
+    { "source": "/api/(.*)", "destination": "/api/[...path]" },
+    { "source": "/admin", "destination": "/index.html" },
+    { "source": "/doctor", "destination": "/index.html" },
+    { "source": "/front-office", "destination": "/index.html" },
+    { "source": "/nurse", "destination": "/index.html" },
+    { "source": "/login", "destination": "/index.html" },
+    { "source": "/register", "destination": "/index.html" }
+  ],
+  "headers": [
+    {
+      "source": "/index.html",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
+      "source": "/prototype/index.html",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
+      "source": "/prototype/clinic.js",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
+      "source": "/prototype/api-config.js",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
+      "source": "/prototype/medicine-rate-import-data.js",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
+      "source": "/prototype/csk-premium.css",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    },
+    {
+      "source": "/prototype/csk-premium.js",
+      "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0" }]
+    }
   ]
 }

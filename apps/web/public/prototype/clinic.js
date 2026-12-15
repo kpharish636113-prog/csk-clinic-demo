@@ -3,11 +3,77 @@
 
   const STORAGE_KEY = 'csk-clinic-management-v1';
   const API_BASE_URL = window.CSK_CLINIC_API_BASE_URL || 'http://localhost:3001/api';
-  const API_TOKEN_KEY = 'csk-clinic-api-token';
-  const API_USER_KEY = 'csk-clinic-api-user';
   const UI_FONT_SCALE_KEY = 'csk-clinic-ui-font-scale-v1';
+  const TAB_SESSION_KEY = 'csk-clinic-tab-session-v1';
+  let apiAccessToken = '';
+  let apiUser = null;
+  let apiRefreshPromise = null;
+  let liveDataLoaded = false;
+  let liveDataRefreshPromise = null;
+  let liveDataRefreshQueued = false;
+  let visibleViewRefreshPromise = null;
+  let visibleViewRefreshTimer = null;
+  let clinicNotifications = [];
+  let clinicNotificationsError = '';
+  const clinicConnectionState = {
+    api: 'checking',
+    authentication: 'checking',
+    database: 'checking',
+  };
+  let connectionCheckPromise = null;
   const SIDEBAR_COLLAPSED_KEY = 'csk-clinic-sidebar-collapsed-v1';
-  const WORKSPACE_MODE = new URLSearchParams(window.location.search).get('workspace');
+  let WORKSPACE_MODE = new URLSearchParams(window.location.search).get('workspace');
+  if (!WORKSPACE_MODE) {
+    WORKSPACE_MODE = window.location.pathname.replace(/\/+$/, '') === '/front-office'
+      ? 'front-office'
+      : 'admin-doctor';
+  }
+  const STAFF_PERMISSION_ACTIONS = ['view', 'create', 'edit', 'delete', 'manage'];
+  const CLINIC_FORM_OPTION_LISTS = {
+    allergies: { label: 'Known allergies', patientField: 'notes' },
+    chronicConditions: { label: 'Chronic conditions', patientField: 'medicalHistory' },
+    familyHistoryConditions: { label: 'Family medical history', patientField: 'familyHistory' },
+    personalHistory: { label: 'Personal history', patientField: 'personalHistory' },
+    prescriptionFrequencies: { label: 'Prescription frequency patterns', usesValue: true, datalistId: 'rxFrequencyOptions' },
+    frequencySuggestions: { label: 'Frequency suggestions', datalistId: 'rxCustomFrequencyOptions' },
+    prescriptionInstructions: { label: 'Prescription instructions', datalistId: 'rxInstructionOptions' },
+  };
+  let clinicFormOptions = [];
+  let clinicFormOptionsLoaded = false;
+  let clinicFormOptionsDirty = false;
+  let staffModuleState = {
+    tab: 'members',
+    members: [],
+    roles: [],
+    modules: [],
+    actions: STAFF_PERMISSION_ACTIONS,
+    permissions: [],
+    permissionsLoaded: false,
+    loadedAt: 0,
+    currentPage: 1,
+    pages: 1,
+    leaveRequests: [],
+    attendance: [],
+    activity: [],
+  };
+  let activityModuleState = {
+    page: 1,
+    pages: 1,
+    items: [],
+  };
+  let teamStaffLoadPromise = null;
+  let financeModuleState = {
+    tab: 'overview',
+    accounts: [],
+    permissions: [],
+    permissionsLoaded: false,
+    payroll: [],
+    pages: { ledger: 1, expenses: 1, 'office-expenses': 1 },
+    pageCounts: { ledger: 1, expenses: 1, 'office-expenses': 1 },
+    overview: null,
+  };
+  let financeEntryMode = 'entry';
+  let activePayrollPaymentId = '';
   let doctorQueuePollingTimer = null;
   let doctorQueueRefreshInFlight = false;
   let doctorQueueRefreshPending = false;
@@ -15,7 +81,6 @@
   let doctorRealtimeConnected = false;
   let doctorDashboardRefreshInFlight = false;
   const knownDoctorQueueIds = new Set();
-  const DEMO_DATA_VERSION = 2;
   const today = new Date();
   const dateKey = (date) => {
     const value = new Date(date);
@@ -32,134 +97,6 @@
       const random = Math.random() * 16 | 0;
       return (character === 'x' ? random : (random & 0x3 | 0x8)).toString(16);
     });
-  const demoPatientHistory = [
-    {
-      id: 'patient-history-demo-1',
-      patientId: 'patient-demo-1',
-      medicalConditions: [{ id: 'condition-demo-1-1', condition: 'Hypertension', diagnosedAt: shiftDate(-1200), status: 'CONTROLLED', currentMedication: 'Amlodipine 5 mg once daily', previousTreatment: 'Lifestyle changes and home BP monitoring', doctorRemarks: 'Synthetic demo history; confirm all details.' }],
-      familyHistoryMembers: [{ id: 'family-demo-1-1', relationship: 'Mother', ageAtDiagnosis: 58, conditions: [{ condition: 'Hypertension' }, { condition: 'Type 2 Diabetes Mellitus' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: false, alcoholFrequency: '', alcoholQuantity: '', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 1, teaPerDay: 2, sleepAdequate: true, sleepingHours: 7, otherHabits: 'Walks 30 minutes most days.' },
-      femaleHistory: { menstrualCycle: 'REGULAR', lastMenstrualPeriod: shiftDate(-18), cycleDurationDays: 28, menstrualComplaints: 'None reported in this synthetic sample.', whiteDischarge: false, dischargeDuration: '', associatedSymptoms: '', doctorRemarks: 'Sample only.' },
-    },
-    {
-      id: 'patient-history-demo-2',
-      patientId: 'patient-demo-2',
-      medicalConditions: [{ id: 'condition-demo-2-1', condition: 'Osteoarthritis', diagnosedAt: shiftDate(-730), status: 'ACTIVE', currentMedication: 'Topical pain relief as needed', previousTreatment: 'Activity modification and physiotherapy', doctorRemarks: 'Synthetic demo history; confirm all details.' }],
-      familyHistoryMembers: [{ id: 'family-demo-2-1', relationship: 'Father', ageAtDiagnosis: 62, conditions: [{ condition: 'Hypertension' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: true, alcoholFrequency: 'Occasional', alcoholQuantity: '1–2 drinks per month', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 2, teaPerDay: 1, sleepAdequate: true, sleepingHours: 7.5, otherHabits: 'Desk-based work; light exercise twice weekly.' },
-      femaleHistory: null,
-    },
-    {
-      id: 'patient-history-demo-3',
-      patientId: 'patient-demo-3',
-      medicalConditions: [{ id: 'condition-demo-3-1', condition: 'Iron deficiency anemia', diagnosedAt: shiftDate(-180), status: 'ACTIVE', currentMedication: 'Oral iron supplement per prior clinician', previousTreatment: 'Dietary counselling and follow-up CBC', doctorRemarks: 'Synthetic demo history; confirm all details.' }],
-      familyHistoryMembers: [{ id: 'family-demo-3-1', relationship: 'Mother', ageAtDiagnosis: 45, conditions: [{ condition: 'Hypothyroidism' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: false, alcoholFrequency: '', alcoholQuantity: '', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 1, teaPerDay: 2, sleepAdequate: false, sleepingHours: 6, otherHabits: 'Mostly vegetarian diet; sample information only.' },
-      femaleHistory: { menstrualCycle: 'REGULAR', lastMenstrualPeriod: shiftDate(-12), cycleDurationDays: 29, menstrualComplaints: 'Occasional fatigue around menstruation.', whiteDischarge: false, dischargeDuration: '', associatedSymptoms: 'No other symptoms recorded in this sample.', doctorRemarks: 'Sample only.' },
-    },
-    {
-      id: 'patient-history-demo-4',
-      patientId: 'patient-demo-4',
-      medicalConditions: [{ id: 'condition-demo-4-1', condition: 'Type 2 Diabetes Mellitus', diagnosedAt: shiftDate(-1600), status: 'ACTIVE', currentMedication: 'Metformin 500 mg twice daily (sample)', previousTreatment: 'Diet counselling and glucose monitoring', doctorRemarks: 'Synthetic demo history; confirm all details.' }, { id: 'condition-demo-4-2', condition: 'Dyslipidemia', diagnosedAt: shiftDate(-900), status: 'CONTROLLED', currentMedication: 'Medication per prior clinician (sample)', previousTreatment: 'Diet and activity counselling', doctorRemarks: 'Sample only.' }],
-      familyHistoryMembers: [{ id: 'family-demo-4-1', relationship: 'Father', ageAtDiagnosis: 55, conditions: [{ condition: 'Type 2 Diabetes Mellitus' }, { condition: 'Hypertension' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: false, alcoholFrequency: '', alcoholQuantity: '', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 1, teaPerDay: 2, sleepAdequate: true, sleepingHours: 7, otherHabits: 'Walks regularly; sample information only.' },
-      femaleHistory: { menstrualCycle: 'IRREGULAR', lastMenstrualPeriod: shiftDate(-95), cycleDurationDays: null, menstrualComplaints: 'Irregular cycles reported in sample.', whiteDischarge: false, dischargeDuration: '', associatedSymptoms: '', doctorRemarks: 'Sample only.' },
-    },
-    {
-      id: 'patient-history-demo-5',
-      patientId: 'patient-demo-5',
-      medicalConditions: [{ id: 'condition-demo-5-1', condition: 'Bronchial Asthma', diagnosedAt: shiftDate(-2500), status: 'CONTROLLED', currentMedication: 'Rescue inhaler as directed (sample)', previousTreatment: 'Trigger avoidance and inhaler technique review', doctorRemarks: 'Synthetic demo history; confirm all details.' }],
-      familyHistoryMembers: [{ id: 'family-demo-5-1', relationship: 'Brother', ageAtDiagnosis: 20, conditions: [{ condition: 'Allergic rhinitis' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: false, alcoholFrequency: '', alcoholQuantity: '', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 2, teaPerDay: 1, sleepAdequate: true, sleepingHours: 7, otherHabits: 'Exercise may trigger wheezing in this sample.' },
-      femaleHistory: null,
-    },
-    {
-      id: 'patient-history-demo-6',
-      patientId: 'patient-demo-6',
-      medicalConditions: [{ id: 'condition-demo-6-1', condition: 'Hypertension', diagnosedAt: shiftDate(-3000), status: 'ACTIVE', currentMedication: 'Losartan 50 mg once daily (sample)', previousTreatment: 'Home BP monitoring', doctorRemarks: 'Synthetic demo history; confirm all details.' }, { id: 'condition-demo-6-2', condition: 'Osteoarthritis', diagnosedAt: shiftDate(-1800), status: 'ACTIVE', currentMedication: 'Topical pain relief as needed', previousTreatment: 'Physiotherapy and gentle movement', doctorRemarks: 'Sample only.' }],
-      familyHistoryMembers: [{ id: 'family-demo-6-1', relationship: 'Mother', ageAtDiagnosis: 68, conditions: [{ condition: 'Osteoarthritis' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: false, alcoholFrequency: '', alcoholQuantity: '', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 1, teaPerDay: 3, sleepAdequate: false, sleepingHours: 6, otherHabits: 'Uses a walking stick for longer distances; sample only.' },
-      femaleHistory: { menstrualCycle: '', lastMenstrualPeriod: '', cycleDurationDays: null, menstrualComplaints: '', whiteDischarge: false, dischargeDuration: '', associatedSymptoms: '', doctorRemarks: 'Post-menopausal sample record.' },
-    },
-    {
-      id: 'patient-history-demo-7',
-      patientId: 'patient-demo-7',
-      medicalConditions: [{ id: 'condition-demo-7-1', condition: 'Seasonal allergic rhinitis', diagnosedAt: shiftDate(-400), status: 'ACTIVE', currentMedication: 'Non-sedating antihistamine as needed (sample)', previousTreatment: 'Trigger avoidance', doctorRemarks: 'Synthetic demo history; confirm all details.' }],
-      familyHistoryMembers: [{ id: 'family-demo-7-1', relationship: 'Mother', ageAtDiagnosis: 35, conditions: [{ condition: 'Asthma' }], remarks: 'Synthetic demo entry.' }],
-      personalHistory: { alcohol: false, alcoholFrequency: '', alcoholQuantity: '', smoking: false, smokingDuration: '', tobaccoChewing: false, tobaccoDuration: '', coffeePerDay: 0, teaPerDay: 1, sleepAdequate: true, sleepingHours: 8, otherHabits: 'Student; participates in school sports.' },
-      femaleHistory: null,
-    },
-  ];
-  const demoVisitRecords = [
-    { id: 'visit-demo-v2-1', patientId: 'patient-demo-1', daysAgo: -3, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Meera Nair', symptoms: 'Routine blood pressure review; no chest pain or dizziness.', consultationNotes: 'Medication adherence reviewed. Home readings and salt intake discussed.', diagnosis: 'Hypertension follow-up', bloodPressure: '136/84', pulseBpm: 74, temperatureC: 36.6, spo2Percent: 99, weightKg: 67.8, heightCm: 158, knownCase: 'Hypertension', prescriptions: 'Continue the existing plan pending clinician review.', tests: 'Renal function panel; lipid profile', followUpDate: shiftDate(30), followUpInstructions: 'Bring the home BP log. Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-2', patientId: 'patient-demo-2', daysAgo: -30, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Anjali Menon', symptoms: 'Intermittent knee discomfort after long walks.', consultationNotes: 'Mobility and activity tolerance reviewed; no recent injury reported.', diagnosis: 'Osteoarthritis assessment', bloodPressure: '128/80', pulseBpm: 72, temperatureC: 36.5, spo2Percent: 98, weightKg: 78.4, heightCm: 174, knownCase: 'Osteoarthritis', prescriptions: 'Home exercise plan reviewed (sample).', tests: 'No investigations ordered.', followUpDate: shiftDate(60), followUpInstructions: 'Return if pain or swelling worsens. Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-3', patientId: 'patient-demo-2', daysAgo: -5, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Rohan Sethi', symptoms: 'Knee stiffness improved; no swelling today.', consultationNotes: 'Follow-up mobility check and medication reconciliation completed.', diagnosis: 'Osteoarthritis follow-up', bloodPressure: '126/78', pulseBpm: 70, temperatureC: 36.6, spo2Percent: 98, weightKg: 78, heightCm: 174, knownCase: 'Osteoarthritis', prescriptions: 'Continue clinician-approved home plan.', tests: 'None', followUpDate: shiftDate(90), followUpInstructions: 'Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-4', patientId: 'patient-demo-3', daysAgo: -60, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Meera Nair', symptoms: 'Fatigue for several weeks; no fainting or shortness of breath.', consultationNotes: 'Diet and prior laboratory results reviewed; sample plan documented.', diagnosis: 'Iron deficiency anemia review', bloodPressure: '110/70', pulseBpm: 82, temperatureC: 36.7, spo2Percent: 99, weightKg: 56.2, heightCm: 160, cbgMgDl: null, knownCase: 'Iron deficiency anemia', prescriptions: 'Continue previously prescribed supplement pending review.', tests: 'CBC and ferritin', followUpDate: shiftDate(14), followUpInstructions: 'Review laboratory results. Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-5', patientId: 'patient-demo-3', daysAgo: -4, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Anjali Menon', symptoms: 'Energy improving; no new concerns.', consultationNotes: 'Follow-up and test review scheduled; sample record.', diagnosis: 'Anemia follow-up', bloodPressure: '112/72', pulseBpm: 78, temperatureC: 36.6, spo2Percent: 99, weightKg: 56.5, heightCm: 160, knownCase: 'Iron deficiency anemia', prescriptions: 'Dietary iron counselling (sample).', tests: 'CBC follow-up', followUpDate: shiftDate(45), followUpInstructions: 'Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-6', patientId: 'patient-demo-4', daysAgo: -3, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Meera Nair', symptoms: 'Diabetes follow-up; no acute symptoms reported.', consultationNotes: 'Home glucose log reviewed. Foot-care and meal planning discussed.', diagnosis: 'Type 2 diabetes follow-up', bloodPressure: '128/80', pulseBpm: 78, temperatureC: 36.7, spo2Percent: 98, cbgMgDl: 154, weightKg: 71.8, heightCm: 162, knownCase: 'Type 2 diabetes and dyslipidemia', prescriptions: 'Existing plan documented for demonstration only.', tests: 'HbA1c, fasting glucose, renal panel', followUpDate: shiftDate(30), followUpInstructions: 'Bring glucose log and test results. Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-7', patientId: 'patient-demo-5', daysAgo: -1, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Anjali Menon', symptoms: 'No current wheeze; occasional symptoms during exercise.', consultationNotes: 'Inhaler technique and seasonal triggers reviewed.', diagnosis: 'Asthma follow-up', bloodPressure: '116/74', pulseBpm: 72, temperatureC: 36.5, spo2Percent: 99, weightKg: 70.2, heightCm: 171, knownCase: 'Bronchial asthma; seasonal pollen allergy', prescriptions: 'Continue existing clinician-directed inhaler plan.', tests: 'Peak flow diary', followUpDate: shiftDate(45), followUpInstructions: 'Return for increasing symptoms. Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-8', patientId: 'patient-demo-6', daysAgo: -30, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Rohan Sethi', symptoms: 'Morning knee stiffness and routine BP review.', consultationNotes: 'Medication reconciliation and mobility assessment completed.', diagnosis: 'Hypertension and osteoarthritis review', bloodPressure: '134/82', pulseBpm: 74, temperatureC: 36.5, spo2Percent: 97, weightKg: 64.8, heightCm: 154, knownCase: 'Hypertension and osteoarthritis', prescriptions: 'Existing plan documented for demonstration only.', tests: 'Renal function monitoring', followUpDate: shiftDate(30), followUpInstructions: 'Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-9', patientId: 'patient-demo-7', daysAgo: -90, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Meera Nair', symptoms: 'Seasonal sneezing and itchy eyes; no breathing difficulty.', consultationNotes: 'Allergy triggers and school activity reviewed with guardian.', diagnosis: 'Seasonal allergic rhinitis', bloodPressure: '108/68', pulseBpm: 76, temperatureC: 36.6, spo2Percent: 99, weightKg: 58.2, heightCm: 168, knownCase: 'Seasonal allergic rhinitis', prescriptions: 'Supportive care and trigger avoidance discussed.', tests: 'None', followUpDate: shiftDate(90), followUpInstructions: 'Synthetic demo record.', prescriptionItems: [], reports: [] },
-    { id: 'visit-demo-v2-10', patientId: 'patient-demo-7', daysAgo: -2, encounterType: 'OPD', status: 'CLOSED', doctorName: 'Dr. Anjali Menon', symptoms: 'Well visit; no current complaints.', consultationNotes: 'General health and activity reviewed with guardian present.', diagnosis: 'Routine health review', bloodPressure: '110/70', pulseBpm: 72, temperatureC: 36.5, spo2Percent: 99, weightKg: 59, heightCm: 169, knownCase: 'Seasonal allergic rhinitis', prescriptions: 'No new prescription recorded.', tests: 'None', followUpDate: shiftDate(180), followUpInstructions: 'Synthetic demo record.', prescriptionItems: [], reports: [] },
-  ].map(({ daysAgo, ...record }) => ({ ...record, visitDate: shiftDate(daysAgo), createdAt: `${shiftDate(daysAgo)}T10:00:00`, notes: 'Synthetic demo data; not a real patient record.' }));
-  const demoVitalReadings = [
-    ['vital-demo-1-1', 'patient-demo-1', 'visit-demo-1', -12, 'Dr. Meera Nair', 146, 92, 78, 36.7, 98, null, 158, 68.2],
-    ['vital-demo-1-2', 'patient-demo-1', 'visit-demo-v2-1', -3, 'Dr. Meera Nair', 136, 84, 74, 36.6, 99, null, 158, 67.8],
-    ['vital-demo-2-1', 'patient-demo-2', 'visit-demo-v2-2', -30, 'Dr. Anjali Menon', 128, 80, 72, 36.5, 98, null, 174, 78.4],
-    ['vital-demo-2-2', 'patient-demo-2', 'visit-demo-v2-3', -5, 'Dr. Rohan Sethi', 126, 78, 70, 36.6, 98, null, 174, 78],
-    ['vital-demo-3-1', 'patient-demo-3', 'visit-demo-v2-4', -60, 'Dr. Meera Nair', 110, 70, 82, 36.7, 99, null, 160, 56.2],
-    ['vital-demo-3-2', 'patient-demo-3', 'visit-demo-v2-5', -4, 'Dr. Anjali Menon', 112, 72, 78, 36.6, 99, null, 160, 56.5],
-    ['vital-demo-4-1', 'patient-demo-4', 'visit-demo-2', -35, 'Dr. Rohan Sethi', 132, 84, 82, 36.8, 98, 238, 162, 72.4],
-    ['vital-demo-4-2', 'patient-demo-4', 'visit-demo-v2-6', -3, 'Dr. Meera Nair', 128, 80, 78, 36.7, 98, 154, 162, 71.8],
-    ['vital-demo-5-1', 'patient-demo-5', 'visit-demo-3', -7, 'Dr. Anjali Menon', 118, 76, 74, 36.6, 98, null, 171, 70.4],
-    ['vital-demo-5-2', 'patient-demo-5', 'visit-demo-v2-7', -1, 'Dr. Anjali Menon', 116, 74, 72, 36.5, 99, null, 171, 70.2],
-    ['vital-demo-6-1', 'patient-demo-6', 'visit-demo-v2-8', -30, 'Dr. Rohan Sethi', 134, 82, 74, 36.5, 97, null, 154, 64.8],
-    ['vital-demo-6-2', 'patient-demo-6', 'visit-demo-4', -2, 'Dr. Rohan Sethi', 138, 86, 76, 36.6, 97, null, 154, 64.5],
-    ['vital-demo-7-1', 'patient-demo-7', 'visit-demo-v2-9', -90, 'Dr. Meera Nair', 108, 68, 76, 36.6, 99, null, 168, 58.2],
-    ['vital-demo-7-2', 'patient-demo-7', 'visit-demo-v2-10', -2, 'Dr. Anjali Menon', 110, 70, 72, 36.5, 99, null, 169, 59],
-  ].map(([id, patientId, encounterId, daysAgo, doctorName, systolicMmHg, diastolicMmHg, pulseBpm, temperatureC, spo2Percent, cbgMgDl, heightCm, weightKg]) => ({
-    id, patientId, encounterId, visitDate: shiftDate(daysAgo), recordedAt: `${shiftDate(daysAgo)}T10:15:00`, doctorName,
-    systolicMmHg, diastolicMmHg, pulseBpm, temperatureC, spo2Percent, cbgMgDl, heightCm, weightKg,
-    bmi: Number((weightKg / ((heightCm / 100) ** 2)).toFixed(2)), source: 'demo',
-  }));
-  const cloneDemoRecords = (records) => JSON.parse(JSON.stringify(records));
-  const demoPatientProfileDefaults = [
-    { address: '14 Sample Road, Chennai', city: 'Chennai', postalCode: '600001', email: 'aisha.demo@example.test', occupation: 'School teacher', maritalStatus: 'Married', emergencyContactName: 'Ravi Nair', emergencyContactRelationship: 'Spouse', emergencyPhone: '9000000091', allergies: 'Allergy status not recorded in this synthetic sample; verify before care.', medicalHistory: 'Hypertension follow-up', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'Amlodipine 5 mg once daily (sample).', familyHistory: 'Mother: hypertension and type 2 diabetes (sample).' },
-    { address: '22 Sample Street, Salem', city: 'Salem', postalCode: '636001', email: 'rohan.demo@example.test', occupation: 'Accountant', maritalStatus: 'Married', emergencyContactName: 'Neha Mehta', emergencyContactRelationship: 'Spouse', emergencyPhone: '9000000092', allergies: 'Allergy status not recorded in this synthetic sample; verify before care.', medicalHistory: 'Osteoarthritis follow-up', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'Topical pain relief as needed (sample).', familyHistory: 'Father: hypertension (sample).' },
-    { address: '8 Sample Lane, Attur', city: 'Attur', postalCode: '636102', email: 'pooja.demo@example.test', occupation: 'Graduate student', maritalStatus: 'Single', emergencyContactName: 'Lakshmi Iyer', emergencyContactRelationship: 'Mother', emergencyPhone: '9000000093', allergies: 'Allergy status not recorded in this synthetic sample; verify before care.', medicalHistory: 'Iron deficiency anemia review', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'Oral iron supplement per prior clinician (sample).', familyHistory: 'Mother: hypothyroidism (sample).' },
-    { address: '31 Sample Nagar, Salem', city: 'Salem', postalCode: '636004', email: 'maya.demo@example.test', occupation: 'Office administrator', maritalStatus: 'Married', emergencyContactName: 'Demo contact', emergencyContactRelationship: 'Family', emergencyPhone: '9000000045', allergies: 'No known drug allergies', medicalHistory: 'Type 2 diabetes and dyslipidemia follow-up', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'Metformin 500 mg twice daily (sample).', familyHistory: 'Father: type 2 diabetes and hypertension (sample).' },
-    { address: '5 Sample Cross Street, Attur', city: 'Attur', postalCode: '636102', email: 'arjun.demo@example.test', occupation: 'Delivery coordinator', maritalStatus: 'Single', emergencyContactName: 'Sanjay Das', emergencyContactRelationship: 'Father', emergencyPhone: '9000000095', allergies: 'Seasonal pollen allergy', medicalHistory: 'Mild asthma follow-up', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'Rescue inhaler as directed (sample).', familyHistory: 'Sibling: allergic rhinitis (sample).' },
-    { address: '2 Sample Garden, Thammampatti', city: 'Thammampatti', postalCode: '636113', email: 'leela.demo@example.test', occupation: 'Retired tailor', maritalStatus: 'Widowed', emergencyContactName: 'Demo contact', emergencyContactRelationship: 'Family', emergencyPhone: '9000000048', allergies: 'Allergy status not recorded in this synthetic sample; verify before care.', medicalHistory: 'Hypertension and osteoarthritis', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'Losartan 50 mg once daily (sample); topical pain relief as needed.', familyHistory: 'Mother: osteoarthritis (sample).' },
-    { address: '3 Sample Street, Veethi', city: 'Veethi', postalCode: '636113', email: 'naveen.demo@example.test', occupation: 'Student', maritalStatus: 'Single', emergencyContactName: 'Demo guardian', emergencyContactRelationship: 'Parent', emergencyPhone: '9000000050', allergies: 'Allergy status not recorded in this synthetic sample; verify before care.', medicalHistory: 'No known chronic conditions reported in this synthetic sample.', surgicalHistory: 'No surgery recorded in this synthetic sample.', currentMedications: 'No regular medication reported in this synthetic sample.', familyHistory: 'Mother: asthma (sample).' },
-  ];
-  function demoPatientDetails(patient) {
-    const profile = demoPatientProfileDefaults[Number(String(patient.id).split('-').pop()) - 1] || {};
-    return {
-      ...patient,
-      notes: patient.notes || 'Synthetic demo patient record; not a real patient.',
-      email: patient.email || profile.email || 'demo.patient@example.test',
-      allergies: patient.allergies || profile.allergies || 'Allergy status not recorded in this synthetic sample; verify before care.',
-      medicalHistory: patient.medicalHistory || profile.medicalHistory || 'Not recorded in this synthetic sample.',
-      surgicalHistory: patient.surgicalHistory || profile.surgicalHistory || 'Not recorded in this synthetic sample.',
-      currentMedications: patient.currentMedications || profile.currentMedications || 'Not recorded in this synthetic sample.',
-      familyHistory: patient.familyHistory || profile.familyHistory || 'Not recorded in this synthetic sample.',
-      address: patient.address || profile.address || 'Sample address',
-      city: patient.city || profile.city || 'Thammampatti',
-      state: patient.state || 'Tamil Nadu',
-      postalCode: patient.postalCode || profile.postalCode || '636113',
-      relationToAccount: patient.relationToAccount || 'Self',
-      emergencyContactName: patient.emergencyContactName || profile.emergencyContactName || 'Demo emergency contact',
-      emergencyContactRelationship: patient.emergencyContactRelationship || profile.emergencyContactRelationship || 'Family',
-      emergencyPhone: patient.emergencyPhone || profile.emergencyPhone || '9000000091',
-      emergencyContact: patient.emergencyContact || `${profile.emergencyContactName || 'Demo emergency contact'} · ${profile.emergencyPhone || '9000000091'}`,
-      occupation: patient.occupation || profile.occupation || 'Not specified (sample)',
-      maritalStatus: patient.maritalStatus || profile.maritalStatus || 'Prefer not to say',
-      preferredLanguage: patient.preferredLanguage || 'Tamil, English',
-      insuranceProvider: patient.insuranceProvider || 'Demo self-pay',
-      insuranceNumber: patient.insuranceNumber || 'DEMO-N/A',
-      insuranceSumInsured: patient.insuranceSumInsured ?? 0,
-    };
-  }
   function nextInvoiceNumber() {
     const year = new Date().getFullYear();
     const prefix = `CSK-${year}-`;
@@ -172,425 +109,84 @@
   }
 
   const initialData = () => ({
-    demoDataVersion: DEMO_DATA_VERSION,
     patientIdSequenceOrdinal: '0',
-    patients: [
-      { id: 'patient-demo-1', code: 'CSK-2048', name: 'Aisha Nair', phone: '98765 43210', dob: '1992-06-18', gender: 'Female', email: 'aisha@example.com', bloodGroup: 'O+', address: 'Chennai', notes: '', allergies: '', medicalHistory: 'Hypertension follow-up', emergencyContact: '', status: 'Active', createdAt: new Date().toISOString() },
-      { id: 'patient-demo-2', code: 'CSK-3191', name: 'Rohan Mehta', phone: '98450 11223', dob: '1984-03-07', gender: 'Male', email: '', bloodGroup: 'B+', address: '', notes: '', status: 'Active', createdAt: new Date().toISOString() },
-      { id: 'patient-demo-3', code: 'CSK-1880', name: 'Pooja Iyer', phone: '99001 22334', dob: '1997-11-24', gender: 'Female', email: '', bloodGroup: 'A+', address: '', notes: '', status: 'Active', createdAt: new Date().toISOString() },
-      { id: 'patient-demo-4', code: 'CSK-4204', name: 'Maya Krishnan', phone: '9000000044', dob: '1981-08-03', gender: 'Female', email: 'maya.demo@example.test', bloodGroup: 'A-', address: 'Salem', notes: 'Demo patient record', allergies: 'No known drug allergies', medicalHistory: 'Type 2 diabetes follow-up', emergencyContact: 'Demo contact · 9000000045', status: 'Active', createdAt: new Date().toISOString() },
-      { id: 'patient-demo-5', code: 'CSK-4205', name: 'Arjun Das', phone: '9000000046', dob: '1994-02-16', gender: 'Male', email: 'arjun.demo@example.test', bloodGroup: 'B+', address: 'Attur', notes: 'Demo patient record', allergies: 'Seasonal pollen allergy', medicalHistory: 'Mild asthma', emergencyContact: '', status: 'Active', createdAt: new Date().toISOString() },
-      { id: 'patient-demo-6', code: 'CSK-4206', name: 'Leela Subramaniam', phone: '9000000047', dob: '1957-12-09', gender: 'Female', email: '', bloodGroup: 'O-', address: 'Thammampatti', notes: 'Demo patient record', allergies: '', medicalHistory: 'Hypertension and osteoarthritis', emergencyContact: 'Demo contact · 9000000048', status: 'Active', createdAt: new Date().toISOString() },
-      { id: 'patient-demo-7', code: 'CSK-4207', name: 'Naveen Kumar', phone: '9000000049', dob: '2008-05-22', gender: 'Male', email: '', bloodGroup: 'AB+', address: 'Veethi', notes: 'Demo patient record', allergies: '', medicalHistory: 'No known chronic conditions', emergencyContact: 'Demo guardian · 9000000050', status: 'Active', createdAt: new Date().toISOString() }
-    ].map(demoPatientDetails),
-    medicines: [
-      { id: 'medicine-demo-1', name: 'Paracetamol 500 mg', category: 'Pain relief', batch: 'PCM-2410', expiry: shiftDate(210), quantity: 120, reorder: 25, cost: 1.8, price: 3 },
-      { id: 'medicine-demo-2', name: 'Amoxicillin 250 mg', category: 'Antibiotic', batch: 'AMX-2406', expiry: shiftDate(160), quantity: 18, reorder: 20, cost: 6, price: 9 },
-      { id: 'medicine-demo-3', name: 'Cetirizine 10 mg', category: 'Antihistamine', batch: 'CTZ-2412', expiry: shiftDate(300), quantity: 65, reorder: 15, cost: 2, price: 4 },
-      { id: 'medicine-demo-4', name: 'Metformin 500 mg', category: 'Diabetes care', batch: 'MET-DEMO-04', expiry: shiftDate(260), quantity: 84, reorder: 20, cost: 2.5, price: 5 },
-      { id: 'medicine-demo-5', name: 'ORS sachet', category: 'Hydration', batch: 'ORS-DEMO-05', expiry: shiftDate(320), quantity: 42, reorder: 12, cost: 8, price: 12 },
-      { id: 'medicine-demo-6', name: 'Vitamin D3 60,000 IU', category: 'Supplement', batch: 'D3-DEMO-06', expiry: shiftDate(30), quantity: 8, reorder: 10, cost: 12, price: 18 }
-    ],
-    consumables: [
-      { id: 'supply-demo-1', name: 'Examination gloves', category: 'PPE', brand: 'Demo supply', batch: 'GLV-DEMO-01', expiry: shiftDate(420), quantity: 160, reorder: 40, cost: 1.5, unit: 'pair', supplier: 'Demo supplier' },
-      { id: 'supply-demo-2', name: '5 ml syringe', category: 'Injection supplies', brand: 'Demo supply', batch: 'SYR-DEMO-02', expiry: shiftDate(500), quantity: 35, reorder: 50, cost: 3, unit: 'piece', supplier: 'Demo supplier' },
-      { id: 'supply-demo-3', name: 'Sterile gauze pads', category: 'Dressings', brand: 'Demo supply', batch: 'GAU-DEMO-03', expiry: shiftDate(380), quantity: 90, reorder: 25, cost: 2, unit: 'pack', supplier: 'Demo supplier' }
-    ],
-    clinicServices: [
-      { id: 'service-demo-iv-injection', code: 'IV_INJECTION', name: 'IV Injection Charge', price: 50, active: true },
-      { id: 'service-demo-iv-fluid', code: 'IV_FLUID_NURSING', name: 'IV Fluid Nursing Charge', price: 100, active: true },
-      { id: 'service-demo-dressing', code: 'DRESSING', name: 'Dressing Charge', price: 100, active: true },
-      { id: 'service-demo-catheter', code: 'CATHETER', name: 'Catheter Charge', price: 500, active: true },
-      { id: 'service-demo-cbc', code: 'CBC', name: 'CBC', price: 20, active: true },
-      { id: 'service-demo-bp', code: 'BP', name: 'BP', price: 20, active: true },
-    ],
-    consumableCategories: ['PPE', 'Injection supplies', 'Dressings'],
-    inventoryMovements: [
-      { id: 'movement-demo-med-1', kind: 'medicine', itemId: 'medicine-demo-4', type: 'RECEIVED', quantityDelta: 84, quantityBefore: 0, quantityAfter: 84, reason: 'Opening demo stock', createdAt: `${shiftDate(-20)}T09:00:00`, recordedBy: 'Demo inventory user' },
-      { id: 'movement-demo-med-2', kind: 'medicine', itemId: 'medicine-demo-4', type: 'DISPENSED', quantityDelta: -6, quantityBefore: 90, quantityAfter: 84, reason: 'Demo dispensing record', createdAt: `${shiftDate(-5)}T16:30:00`, recordedBy: 'Demo inventory user' },
-      { id: 'movement-demo-supply-1', kind: 'consumable', itemId: 'supply-demo-1', type: 'RECEIVED', quantityDelta: 160, quantityBefore: 0, quantityAfter: 160, reason: 'Opening demo stock', createdAt: `${shiftDate(-18)}T09:15:00`, recordedBy: 'Demo inventory user' },
-      { id: 'movement-demo-supply-2', kind: 'consumable', itemId: 'supply-demo-1', type: 'DISPENSED', quantityDelta: -12, quantityBefore: 172, quantityAfter: 160, reason: 'Demo clinic usage', createdAt: `${shiftDate(-3)}T17:20:00`, recordedBy: 'Demo inventory user' },
-    ],
+    patients: [],
+    medicines: [],
+    consumables: [],
+    clinicServices: [],
+    consumableCategories: [],
+    inventoryMovements: [],
+    appointments: [],
+    queueTokens: [],
+    invoices: [],
+    patientDrafts: [],
+    patientVitals: [],
+    patientRecords: [],
+    patientHistoryRecords: [],
+    patientIntakes: [],
     suppliers: [],
     purchaseOrders: [],
     pharmacyOrders: [],
-    appointments: [
-      { id: 'appointment-demo-1', patientId: 'patient-demo-1', doctor: 'Dr. Meera Nair', department: 'Cardiology', date: dateKey(today), time: '09:30', reason: 'Blood pressure follow-up', status: 'Scheduled' },
-      { id: 'appointment-demo-2', patientId: 'patient-demo-2', doctor: 'Dr. Anjali Menon', department: 'Orthopedics', date: dateKey(today), time: '10:15', reason: 'Knee pain review', status: 'Checked in' },
-      { id: 'appointment-demo-3', patientId: 'patient-demo-3', doctor: 'Dr. Rohan Sethi', department: 'General medicine', date: shiftDate(1), time: '11:00', reason: 'General consultation', status: 'Scheduled' },
-      { id: 'appointment-demo-4', patientId: 'patient-demo-4', doctor: 'Dr. Meera Nair', department: 'General medicine', date: dateKey(today), time: '11:30', reason: 'Diabetes follow-up', status: 'Scheduled' },
-      { id: 'appointment-demo-5', patientId: 'patient-demo-5', doctor: 'Dr. Anjali Menon', department: 'Respiratory care', date: shiftDate(1), time: '16:15', reason: 'Asthma review', status: 'Scheduled' },
-      { id: 'appointment-demo-6', patientId: 'patient-demo-6', doctor: 'Dr. Rohan Sethi', department: 'General medicine', date: shiftDate(-1), time: '17:00', reason: 'Blood pressure review', status: 'Completed' },
-      { id: 'appointment-demo-7', patientId: 'patient-demo-7', doctor: 'Dr. Meera Nair', department: 'General medicine', date: shiftDate(2), time: '17:30', reason: 'General check-up', status: 'Scheduled' }
-    ],
-    queueTokens: [],
-    invoices: [
-      {
-        id: 'invoice-demo-1',
-        number: 'CSK-DEMO-0001',
-        patientId: 'patient-demo-1',
-        date: shiftDate(-2),
-        subtotal: 850,
-        discount: 0,
-        taxRate: 0,
-        taxAmount: 0,
-        total: 850,
-        paid: 850,
-        paymentMethod: 'UPI',
-        payments: [{ amount: 850, date: `${shiftDate(-2)}T18:35:00`, method: 'UPI', reference: 'DEMO-PAY-001', receiptNumber: 'CSK-DEMO-0001-R1' }],
-        items: [{ name: 'Consultation', quantity: 1, price: 500, amount: 500 }, { name: 'Paracetamol 500 mg', quantity: 10, price: 3, amount: 30 }, { name: 'Basic blood panel', quantity: 1, price: 320, amount: 320 }],
-        createdAt: `${shiftDate(-2)}T18:30:00`,
-        template: 'professional',
-        notes: 'Synthetic demo invoice',
-      },
-      {
-        id: 'invoice-demo-2',
-        number: 'CSK-DEMO-0002',
-        patientId: 'patient-demo-4',
-        date: shiftDate(-1),
-        subtotal: 1200,
-        discount: 100,
-        taxRate: 0,
-        taxAmount: 0,
-        total: 1100,
-        paid: 500,
-        paymentMethod: 'Cash',
-        payments: [{ amount: 500, date: `${shiftDate(-1)}T19:00:00`, method: 'Cash', reference: 'DEMO-PAY-002', receiptNumber: 'CSK-DEMO-0002-R1' }],
-        items: [{ name: 'Consultation', quantity: 1, price: 500, amount: 500 }, { name: 'Diabetes review panel', quantity: 1, price: 700, amount: 700 }],
-        createdAt: `${shiftDate(-1)}T18:50:00`,
-        template: 'detailed',
-        notes: 'Synthetic demo invoice · partial payment',
-      },
-      {
-        id: 'invoice-demo-3',
-        number: 'CSK-DEMO-0003',
-        patientId: 'patient-demo-5',
-        date: shiftDate(-3),
-        subtotal: 650,
-        discount: 0,
-        taxRate: 0,
-        taxAmount: 0,
-        total: 650,
-        paid: 0,
-        paymentMethod: 'Cash',
-        payments: [],
-        items: [{ name: 'Consultation', quantity: 1, price: 500, amount: 500 }, { name: 'ORS sachet', quantity: 5, price: 12, amount: 60 }, { name: 'Respiratory assessment', quantity: 1, price: 90, amount: 90 }],
-        createdAt: `${shiftDate(-3)}T17:15:00`,
-        template: 'professional',
-        notes: 'Synthetic demo invoice · unpaid',
-      }
-    ],
-    patientDrafts: [],
-    patientVitals: cloneDemoRecords(demoVitalReadings),
-    patientRecords: [
-      {
-        id: 'visit-demo-1',
-        patientId: 'patient-demo-1',
-        encounterType: 'OPD',
-        status: 'OPEN',
-        visitDate: shiftDate(-12),
-        doctorName: 'Dr. Meera Nair',
-        symptoms: 'Occasional headache; home BP readings above target.',
-        consultationNotes: 'Reviewed medication adherence and home readings.',
-        diagnosis: 'Hypertension follow-up',
-        bloodPressure: '146/92',
-        pulseBpm: 78,
-        temperatureC: 36.7,
-        knownCase: 'Hypertension',
-        prescriptions: 'Continue current treatment and monitor blood pressure.',
-        tests: 'Renal function panel',
-        followUpDate: shiftDate(18),
-        followUpInstructions: 'Bring the home BP log to the next visit.',
-        prescriptionItems: [{ id: 'prescription-demo-1', medicineId: 'medicine-demo-1', medicineName: 'Paracetamol 500 mg', dosage: '1 tablet', frequency: 'As needed', durationDays: 3, quantity: 6, billedQuantity: 2, instructions: 'After food' }],
-        reports: [],
-        createdAt: `${shiftDate(-12)}T18:00:00`,
-      },
-      {
-        id: 'visit-demo-2',
-        patientId: 'patient-demo-4',
-        encounterType: 'IPD',
-        status: 'CLOSED',
-        visitDate: shiftDate(-35),
-        doctorName: 'Dr. Rohan Sethi',
-        symptoms: 'Fatigue and increased thirst.',
-        consultationNotes: 'Observation, medication review, and diet counselling.',
-        diagnosis: 'Type 2 diabetes with elevated glucose',
-        bloodPressure: '132/84',
-        pulseBpm: 82,
-        temperatureC: 36.8,
-        cbgMgDl: 238,
-        weightKg: 72.4,
-        heightCm: 162,
-        bmi: 27.59,
-        knownCase: 'Type 2 diabetes',
-        prescriptions: 'Medication and lifestyle plan reviewed.',
-        tests: 'Fasting glucose and HbA1c',
-        admittedAt: `${shiftDate(-35)}T10:00:00`,
-        dischargedAt: `${shiftDate(-34)}T15:00:00`,
-        ward: 'Demo observation ward',
-        bed: 'D-04',
-        prescriptionItems: [],
-        reports: [],
-        createdAt: `${shiftDate(-35)}T10:00:00`,
-      },
-      {
-        id: 'visit-demo-3',
-        patientId: 'patient-demo-5',
-        encounterType: 'OPD',
-        status: 'OPEN',
-        visitDate: shiftDate(-7),
-        doctorName: 'Dr. Anjali Menon',
-        symptoms: 'Intermittent wheeze during exercise.',
-        consultationNotes: 'Reviewed symptom triggers and inhaler technique.',
-        diagnosis: 'Mild asthma review',
-        bloodPressure: '118/76',
-        pulseBpm: 74,
-        temperatureC: 36.6,
-        spo2Percent: 98,
-        knownCase: 'Mild asthma',
-        prescriptions: 'Continue current inhaler plan.',
-        tests: 'Peak flow monitoring',
-        followUpDate: shiftDate(23),
-        followUpInstructions: 'Return earlier if breathing symptoms worsen.',
-        prescriptionItems: [],
-        reports: [],
-        createdAt: `${shiftDate(-7)}T17:10:00`,
-      },
-      {
-        id: 'visit-demo-4',
-        patientId: 'patient-demo-6',
-        encounterType: 'OPD',
-        status: 'OPEN',
-        visitDate: shiftDate(-2),
-        doctorName: 'Dr. Rohan Sethi',
-        symptoms: 'Knee stiffness in the morning.',
-        consultationNotes: 'Discussed gentle activity and symptom monitoring.',
-        diagnosis: 'Osteoarthritis follow-up',
-        bloodPressure: '138/86',
-        pulseBpm: 76,
-        knownCase: 'Hypertension and osteoarthritis',
-        tests: 'No new investigations ordered.',
-        prescriptionItems: [],
-        reports: [],
-        createdAt: `${shiftDate(-2)}T17:25:00`,
-      }
-    ].concat(cloneDemoRecords(demoVisitRecords)),
-    patientHistoryRecords: cloneDemoRecords(demoPatientHistory),
-    patientIntakes: [
-      {
-        id: 'intake-demo-1',
-        patientId: 'patient-demo-1',
-        visitDate: shiftDate(-12),
-        tokenNumber: 4,
-        doctorName: 'Dr. Meera Nair',
-        enteredBy: 'Demo nurse',
-        status: 'SUBMITTED',
-        chiefComplaint: 'Headache and high home BP readings',
-        onset: 'Intermittent for one week',
-        symptoms: 'No chest pain or dizziness reported.',
-        allergyStatus: 'CONFIRMED_NONE',
-        medicationNotes: 'Medication list reviewed with patient.',
-        bloodPressure: '146/92',
-        pulseBpm: 78,
-        temperatureC: 36.7,
-        weightKg: 68.2,
-        heightCm: 158,
-        bmi: 27.32,
-        nurseNotes: 'Synthetic demo intake record',
-      },
-      {
-        id: 'intake-demo-2',
-        patientId: 'patient-demo-5',
-        visitDate: shiftDate(-7),
-        tokenNumber: 2,
-        doctorName: 'Dr. Anjali Menon',
-        enteredBy: 'Demo nurse',
-        status: 'SUBMITTED',
-        chiefComplaint: 'Wheezing during exercise',
-        onset: 'Several days',
-        symptoms: 'Occasional dry cough after running.',
-        allergyStatus: 'HAS_ALLERGIES',
-        allergyDetails: 'Seasonal pollen allergy',
-        medicationsReviewed: true,
-        medicationNotes: 'Current inhaler noted.',
-        bloodPressure: '118/76',
-        pulseBpm: 74,
-        spo2Percent: 98,
-        nurseNotes: 'Synthetic demo intake record',
-      },
-      {
-        id: 'intake-demo-3',
-        patientId: 'patient-demo-6',
-        visitDate: shiftDate(-2),
-        tokenNumber: 6,
-        doctorName: 'Dr. Rohan Sethi',
-        enteredBy: 'Demo nurse',
-        status: 'SUBMITTED',
-        chiefComplaint: 'Morning knee stiffness',
-        onset: 'Ongoing for two weeks',
-        symptoms: 'No recent injury.',
-        allergyStatus: 'NOT_CONFIRMED',
-        bloodPressure: '138/86',
-        pulseBpm: 76,
-        weightKg: 64.5,
-        nurseNotes: 'Synthetic demo intake record',
-      }
-    ],
-    externalMedicalRecords: [
-      {
-        id: 'outside-demo-1',
-        patientId: 'patient-demo-1',
-        recordDate: shiftDate(-120),
-        recordType: 'Lab report',
-        doctorName: 'Dr. Demo Provider',
-        facilityName: 'Example Diagnostic Centre',
-        diagnosis: 'Routine renal function review',
-        treatment: '',
-        medications: '',
-        investigations: 'Serum creatinine within reference range.',
-        notes: 'Synthetic outside-provider record',
-        fileName: '',
-        fileDataUrl: '',
-        mimeType: '',
-        createdAt: `${shiftDate(-120)}T12:00:00`,
-      },
-      {
-        id: 'outside-demo-2',
-        patientId: 'patient-demo-5',
-        recordDate: shiftDate(-90),
-        recordType: 'Consultation',
-        doctorName: 'Dr. Sample Clinician',
-        facilityName: 'Example Family Clinic',
-        diagnosis: 'Seasonal allergic rhinitis',
-        treatment: 'Avoid known seasonal triggers.',
-        medications: 'Antihistamine as needed.',
-        investigations: '',
-        notes: 'Synthetic outside-provider record',
-        fileName: '',
-        fileDataUrl: '',
-        mimeType: '',
-        createdAt: `${shiftDate(-90)}T12:00:00`,
-      }
-    ],
-    settings: {
-      clinicName: 'CSK CLINIC',
-      phone: '093638 79235',
-      email: '',
-      address: 'Muthu Gounder Street, Veethi, Thammampatti, Tamil Nadu 636113',
-      practitioner: 'Dr. C. Selvakumar, MBBS, MD',
-      registration: '',
-      taxId: '',
-      invoiceFooter: 'General and Diabetes treatment offered here. Open daily: 6:00 PM–8:00 PM.',
-      currency: 'INR',
-      vitalReferenceRanges: []
-    }
+    externalMedicalRecords: [],
+    prescriptions: [],
+    settings: { clinicName: 'CSK Clinic', currency: 'INR', timezone: 'Asia/Kolkata', practitioner: '', vitalReferenceRanges: [] },
   });
-
-  function mergeSeedRecords(existing, seeded) {
-    const records = [...existing];
-    const recordIds = new Set(records.map((record) => record?.id).filter(Boolean));
-    seeded.forEach((record) => {
-      if (record.id && !recordIds.has(record.id)) {
-        records.push(record);
-        recordIds.add(record.id);
-      }
-    });
-    return records;
-  }
-
-  function mergeMissingDemoPatientDetails(existing, seeded) {
-    const seededPatients = new Map(seeded.map((patient) => [patient.id, patient]));
-    return existing.map((patient) => {
-      const seed = seededPatients.get(patient?.id);
-      if (!seed) return patient;
-      const merged = { ...patient };
-      Object.entries(seed).forEach(([key, value]) => {
-        if ((merged[key] === undefined || merged[key] === '') && value !== undefined && value !== null && value !== '') {
-          merged[key] = value;
-        }
-      });
-      return merged;
-    });
-  }
-
-  function mergeSeedPatientHistories(existing, seeded) {
-    const records = [...existing];
-    seeded.forEach((seed) => {
-      const existingIndex = records.findIndex((record) => record?.patientId === seed.patientId);
-      if (existingIndex < 0) {
-        records.push(seed);
-        return;
-      }
-      const current = records[existingIndex];
-      const hasHistory = (current.medicalConditions || []).length
-        || (current.familyHistoryMembers || []).length
-        || Object.keys(current.personalHistory || {}).length
-        || Object.keys(current.femaleHistory || {}).length;
-      if (!hasHistory) {
-        records[existingIndex] = {
-          ...seed,
-          ...current,
-          id: current.id || seed.id,
-          medicalConditions: seed.medicalConditions,
-          familyHistoryMembers: seed.familyHistoryMembers,
-          personalHistory: seed.personalHistory,
-          femaleHistory: seed.femaleHistory,
-        };
-      }
-    });
-    return records;
-  }
 
   function loadData() {
     try {
+      localStorage.removeItem('csk-clinic-demo-management-v1');
+      localStorage.removeItem('csk-clinic-demo-api-token');
+      localStorage.removeItem('csk-clinic-demo-api-user');
       const saved = localStorage.getItem(STORAGE_KEY);
       if (!saved) return initialData();
       const parsed = JSON.parse(saved);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Stored clinic data has an invalid format.');
+      }
+      const isDemoMarker = (value) => typeof value === 'string'
+        && /(?:^|[-_])demo(?:[-_]|$)/i.test(value);
+      const isDemoRecord = (record) => record && typeof record === 'object'
+        && ['id', 'code', 'patientCode'].some((key) => isDemoMarker(record[key]));
+      const savedArrays = Object.values(parsed).filter(Array.isArray);
+      const demoPatientIds = new Set((Array.isArray(parsed.patients) ? parsed.patients : [])
+        .filter(isDemoRecord)
+        .map((patient) => patient.id)
+        .filter(Boolean));
+      const containsDemoRecords = savedArrays.some((records) => records.some((record) =>
+        isDemoRecord(record) || demoPatientIds.has(record?.patientId)));
       const defaults = initialData();
-      const needsDemoSeed = Number(parsed.demoDataVersion || 0) < DEMO_DATA_VERSION;
-      const records = (key) => {
-        const existing = Array.isArray(parsed[key]) ? parsed[key] : [];
-        return needsDemoSeed ? mergeSeedRecords(existing, defaults[key] || []) : existing;
+      const data = { ...defaults, ...parsed };
+      for (const [key, value] of Object.entries(defaults)) {
+        if (Array.isArray(value)) data[key] = Array.isArray(parsed[key]) ? parsed[key] : value;
+      }
+      data.settings = {
+        ...defaults.settings,
+        ...(parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+          ? parsed.settings
+          : {}),
       };
-      const patients = records('patients');
-      return {
-        ...defaults,
-        ...parsed,
-        demoDataVersion: DEMO_DATA_VERSION,
-        patients: needsDemoSeed ? mergeMissingDemoPatientDetails(patients, defaults.patients) : patients,
-        patientIdSequenceOrdinal: highestPatientIdOrdinal(
-          patients,
-          parsed.patientIdSequenceOrdinal,
-        ).toString(),
-        medicines: records('medicines'),
-        consumables: records('consumables'),
-        clinicServices: records('clinicServices'),
-        consumableCategories: [...new Set([
-          ...(Array.isArray(parsed.consumableCategories) ? parsed.consumableCategories : []),
-          ...(needsDemoSeed ? defaults.consumableCategories : []),
-        ])],
-        inventoryMovements: records('inventoryMovements'),
-        appointments: records('appointments'),
-        queueTokens: Array.isArray(parsed.queueTokens) ? parsed.queueTokens : [],
-        invoices: records('invoices'),
-        patientDrafts: Array.isArray(parsed.patientDrafts) ? parsed.patientDrafts : [],
-        patientVitals: records('patientVitals'),
-        patientRecords: records('patientRecords'),
-        patientHistoryRecords: needsDemoSeed
-          ? mergeSeedPatientHistories(Array.isArray(parsed.patientHistoryRecords) ? parsed.patientHistoryRecords : [], defaults.patientHistoryRecords)
-          : records('patientHistoryRecords'),
-        patientIntakes: records('patientIntakes'),
-        suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
-        purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : [],
-        pharmacyOrders: Array.isArray(parsed.pharmacyOrders) ? parsed.pharmacyOrders : [],
-        externalMedicalRecords: records('externalMedicalRecords'),
-        settings: { ...defaults.settings, ...(parsed.settings || {}) },
-        invoices: records('invoices').map((invoice) => ({
-          ...invoice,
-          template: invoice.template || 'professional',
-          payments: Array.isArray(invoice.payments) ? invoice.payments.map((payment) => typeof payment === 'number' ? { amount: payment, date: invoice.createdAt, method: 'Cash', reference: '' } : payment) : []
-        }))
-      };
+      delete data.demoDataVersion;
+      for (const [key, value] of Object.entries(data)) {
+        if (Array.isArray(value)) {
+          data[key] = value.filter((record) =>
+            !isDemoRecord(record) && !demoPatientIds.has(record?.patientId));
+        }
+      }
+      data.patientIdSequenceOrdinal = highestPatientIdOrdinal(
+        data.patients,
+        data.patientIdSequenceOrdinal,
+      ).toString();
+      data.invoices = data.invoices.map((invoice) => ({
+        ...invoice,
+        template: invoice.template || 'professional',
+        payments: Array.isArray(invoice.payments)
+          ? invoice.payments.map((payment) => typeof payment === 'number'
+            ? { amount: payment, date: invoice.createdAt, method: 'Cash', reference: '' }
+            : payment)
+          : [],
+      }));
+      if (containsDemoRecords) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      return data;
     } catch (error) {
       console.error('Unable to load clinic records from browser storage.', error);
       return initialData();
@@ -598,6 +194,7 @@
   }
 
   let data = loadData();
+  let lastTrustedData = cloneClinicData(data);
   let patientIdPreview = '';
   const patientVisitHistoryLoaded = new Set();
   let activePatientProfileTab = 'overview';
@@ -670,50 +267,115 @@
   const patientDirectoryPageSize = 10;
   const money = (amount) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: data.settings.currency || 'INR', maximumFractionDigits: 2 }).format(Number(amount) || 0);
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  function cloneClinicData(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
   const initials = (name) => String(name || '?').split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase();
   const patientAvatarMarkup = (patient, className = '') => patient.profilePhotoDataUrl
     ? `<img class="patient-avatar-photo ${className}" src="${escapeHtml(patient.profilePhotoDataUrl)}" alt="${escapeHtml(patient.name || 'Patient')} profile photo" />`
     : `<span class="patient-avatar ${className}">${escapeHtml(initials(patient.name))}</span>`;
 
   function getStoredApiToken() {
-    try {
-      return localStorage.getItem(API_TOKEN_KEY) || '';
-    } catch (error) {
-      return '';
-    }
+    return apiAccessToken;
   }
 
   function getStoredApiUser() {
-    try {
-      const raw = localStorage.getItem(API_USER_KEY);
-      return raw ? JSON.parse(raw) : null;
-    } catch (error) {
-      return null;
-    }
+    return apiUser;
+  }
+
+  function getEffectiveApiRoles() {
+    const user = getStoredApiUser();
+    if (!user) return [];
+    return [...new Set([...(Array.isArray(user.roles) ? user.roles : []), user.role].filter(Boolean))];
+  }
+
+  function hasNurseOnlyRoles(roles) {
+    return roles.length > 0 && roles.every((role) => ['NURSE', 'RECEPTIONIST'].includes(role));
+  }
+
+  function hasAdminDoctorOnlyRoles(roles) {
+    const allowedRoles = ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'DOCTOR'];
+    return roles.length > 0 && roles.every((role) => allowedRoles.includes(role));
+  }
+
+  function isAdminDoctorPortalMode() {
+    return ['admin-doctor', 'admin', 'doctor'].includes(WORKSPACE_MODE);
   }
 
   function storeApiSession(token, user) {
     if (!token) {
-      localStorage.removeItem(API_TOKEN_KEY);
-      localStorage.removeItem(API_USER_KEY);
+      apiAccessToken = '';
+      apiUser = null;
+      liveDataLoaded = false;
+      clinicNotifications = [];
+      clinicNotificationsError = '';
+      financeModuleState.permissions = [];
+      financeModuleState.permissionsLoaded = false;
+      staffModuleState.permissions = [];
+      staffModuleState.permissionsLoaded = false;
+      staffModuleState.loadedAt = 0;
+      try {
+        sessionStorage.removeItem(TAB_SESSION_KEY);
+      } catch (error) {
+        console.warn('Unable to clear the tab-bound clinic session.', error);
+      }
       if (window.parent !== window) {
         window.parent.postMessage({ type: 'CSK_DOCTOR_REALTIME_STOP' }, window.location.origin);
       }
       return;
     }
-    localStorage.setItem(API_TOKEN_KEY, token);
-    localStorage.setItem(API_USER_KEY, JSON.stringify(user || null));
+    const previousUser = getStoredApiUser();
+    if (previousUser?.id !== user?.id || previousUser?.clinicId !== user?.clinicId) {
+      liveDataLoaded = false;
+      clinicNotifications = [];
+      clinicNotificationsError = '';
+      financeModuleState.permissions = [];
+      financeModuleState.permissionsLoaded = false;
+      financeModuleState.accounts = [];
+      financeModuleState.payroll = [];
+      financeModuleState.overview = null;
+      financeModuleState.pages = { ledger: 1, expenses: 1, 'office-expenses': 1 };
+      financeModuleState.pageCounts = { ledger: 1, expenses: 1, 'office-expenses': 1 };
+      financeModuleState.pages = { ledger: 1, expenses: 1, 'office-expenses': 1 };
+      financeModuleState.pageCounts = { ledger: 1, expenses: 1, 'office-expenses': 1 };
+      staffModuleState.permissions = [];
+      staffModuleState.permissionsLoaded = false;
+      staffModuleState.loadedAt = 0;
+    }
+    apiAccessToken = token;
+    apiUser = user || null;
+    try {
+      sessionStorage.setItem(TAB_SESSION_KEY, 'active');
+    } catch (error) {
+      console.warn('Unable to persist the tab-bound clinic session.', error);
+    }
+    try {
+      localStorage.removeItem('csk-clinic-demo-api-token');
+      localStorage.removeItem('csk-clinic-demo-api-user');
+    } catch (error) {
+      console.warn('Unable to remove a previously stored clinic session from browser storage.', error);
+    }
+    if (typeof updateWorkspacePortalOptions === 'function') {
+      updateWorkspacePortalOptions();
+    }
     window.setTimeout(() => refreshDoctorRealtimeConfiguration(), 0);
   }
 
   function clearApiSession() {
     storeApiSession('', null);
+    clinicConnectionState.authentication = 'unauthenticated';
     doctorQueueInitialized = false;
     knownDoctorQueueIds.clear();
     patientDashboardStats = null;
+    bindLoginGate();
+    showLoginGate();
   }
 
   async function apiRequest(path, options = {}, requireAuth = true) {
+    if (requireAuth && !getStoredApiToken()) {
+      throw new Error('Sign in to the clinic API before accessing or saving clinic records.');
+    }
+
     const send = async () => {
       const headers = { ...(options.headers || {}) };
       const token = getStoredApiToken();
@@ -726,17 +388,27 @@
       });
     };
 
+    const tokenAtRequest = getStoredApiToken();
     let response = await send();
     if (response.status === 401 && requireAuth) {
       try {
-        const refreshResponse = await fetch(`${API_BASE_URL}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-        });
-        if (!refreshResponse.ok) throw new Error('Refresh failed');
-        const refreshed = await refreshResponse.json();
-        if (!refreshed.accessToken) throw new Error('Refresh failed');
-        storeApiSession(refreshed.accessToken, refreshed.user || getStoredApiUser());
+        if (getStoredApiToken() === tokenAtRequest) {
+          if (!apiRefreshPromise) {
+            apiRefreshPromise = (async () => {
+              const refreshResponse = await fetch(`${API_BASE_URL}/auth/refresh`, {
+                method: 'POST',
+                credentials: 'include',
+              });
+              if (!refreshResponse.ok) throw new Error('Refresh failed');
+              const refreshed = await refreshResponse.json();
+              if (!refreshed.accessToken) throw new Error('Refresh failed');
+              storeApiSession(refreshed.accessToken, refreshed.user || getStoredApiUser());
+            })().finally(() => {
+              apiRefreshPromise = null;
+            });
+          }
+          await apiRefreshPromise;
+        }
         response = await send();
       } catch {
         clearApiSession();
@@ -763,6 +435,1473 @@
     return response.text();
   }
 
+  function staffStatusMarkup(status) {
+    const value = String(status || '').toLowerCase();
+    return `<span class="team-status ${escapeHtml(value)}">${escapeHtml(value.replace(/_/g, ' ').replace(/^./, (letter) => letter.toUpperCase()))}</span>`;
+  }
+
+  function staffQueryString(values) {
+    const query = new URLSearchParams();
+    Object.entries(values).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+    });
+    const text = query.toString();
+    return text ? `?${text}` : '';
+  }
+
+  function staffHasPermission(moduleKey, actionKey) {
+    return staffModuleState.permissions.some((permission) =>
+      permission.moduleKey === moduleKey
+      && permission.enabled
+      && (permission.actionKey === actionKey || (actionKey !== 'manage' && permission.actionKey === 'manage'))
+    );
+  }
+
+  function clinicFormOptionsFor(category, activeOnly = false) {
+    return clinicFormOptions
+      .filter((option) => option.category === category && (!activeOnly || option.active))
+      .sort((left, right) => left.sortOrder - right.sortOrder || left.label.localeCompare(right.label));
+  }
+
+  function renderClinicFormOptionChoices() {
+    Object.entries(CLINIC_FORM_OPTION_LISTS).forEach(([category, config]) => {
+      if (config.patientField) {
+        const group = document.querySelector(`[data-patient-tag-group="${config.patientField}"]`);
+        if (group) {
+          const buttons = clinicFormOptionsFor(category, true).map((option) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.patientMedicalTag = '';
+            button.dataset.field = config.patientField;
+            button.dataset.value = option.value;
+            button.setAttribute('aria-pressed', 'false');
+            button.textContent = option.label;
+            return button;
+          });
+          group.replaceChildren(...buttons);
+        }
+      }
+
+      if (config.datalistId) {
+        const datalist = document.getElementById(config.datalistId);
+        if (datalist) {
+          const options = clinicFormOptionsFor(category, true).map((option) => {
+            const element = document.createElement('option');
+            element.value = option.value;
+            if (option.label !== option.value) element.label = option.label;
+            return element;
+          });
+          datalist.replaceChildren(...options);
+        }
+      }
+    });
+
+    const patientForm = document.getElementById('patientForm');
+    if (patientForm) updatePatientMedicalTagStates(patientForm);
+  }
+
+  function renderClinicFormOptionEditor() {
+    const categorySelect = document.getElementById('clinicFormOptionList');
+    const tableHead = document.getElementById('clinicFormOptionsHead');
+    const tableBody = document.getElementById('clinicFormOptionsBody');
+    const status = document.getElementById('clinicFormOptionsStatus');
+    const saveButton = document.getElementById('saveClinicFormOptions');
+    if (!categorySelect || !tableHead || !tableBody || !status || !saveButton) return;
+
+    const category = categorySelect.value;
+    const usesValue = CLINIC_FORM_OPTION_LISTS[category]?.usesValue === true;
+    const options = clinicFormOptionsFor(category);
+    tableHead.innerHTML = `<tr><th>Label</th>${usesValue ? '<th>Pattern</th>' : ''}<th>Active</th><th>Reorder</th></tr>`;
+    tableBody.innerHTML = options.length
+      ? options.map((option, index) => `
+        <tr data-clinic-form-option-key="${escapeHtml(option.clientKey)}">
+          <td><input data-clinic-form-option-field="label" aria-label="Option label" maxlength="120" value="${escapeHtml(option.label)}" /></td>
+          ${usesValue ? `<td><input data-clinic-form-option-field="value" aria-label="Frequency pattern" maxlength="120" value="${escapeHtml(option.value)}" /></td>` : ''}
+          <td><input data-clinic-form-option-active type="checkbox" aria-label="Active" ${option.active ? 'checked' : ''} /></td>
+          <td class="form-option-reorder">
+            <button type="button" class="button button-light button-small" data-clinic-form-option-move="-1" aria-label="Move up" ${index === 0 ? 'disabled' : ''}>Up</button>
+            <button type="button" class="button button-light button-small" data-clinic-form-option-move="1" aria-label="Move down" ${index === options.length - 1 ? 'disabled' : ''}>Down</button>
+          </td>
+        </tr>`).join('')
+      : `<tr><td colspan="${usesValue ? 4 : 3}" class="form-option-empty">No options in this list yet.</td></tr>`;
+
+    const valueField = document.getElementById('clinicFormOptionValueField');
+    const valueInput = document.getElementById('clinicFormOptionValue');
+    const labelCaption = document.getElementById('clinicFormOptionLabelCaption');
+    const labelInput = document.getElementById('clinicFormOptionLabel');
+    valueField?.classList.toggle('hidden', !usesValue);
+    if (valueInput) valueInput.required = usesValue;
+    if (labelCaption) labelCaption.textContent = usesValue ? 'Display label' : 'Option';
+    if (labelInput) labelInput.placeholder = usesValue ? 'e.g. Morning + Night' : 'Enter an option';
+
+    updateClinicFormOptionEditorStatus();
+  }
+
+  function updateClinicFormOptionEditorStatus() {
+    const status = document.getElementById('clinicFormOptionsStatus');
+    const saveButton = document.getElementById('saveClinicFormOptions');
+    if (!status || !saveButton) return;
+    saveButton.disabled = !clinicFormOptionsLoaded || !clinicFormOptionsDirty;
+    status.textContent = !clinicFormOptionsLoaded
+      ? 'Options could not be loaded from the clinic API.'
+      : clinicFormOptionsDirty
+        ? 'Unsaved changes'
+        : 'All changes saved';
+  }
+
+  function markClinicFormOptionsDirty() {
+    clinicFormOptionsDirty = true;
+    updateClinicFormOptionEditorStatus();
+  }
+
+  function applyClinicFormOptions(options) {
+    if (!Array.isArray(options)) {
+      throw new Error('The clinic API returned an invalid form-options list.');
+    }
+
+    clinicFormOptions = options.map((option) => {
+      if (!option || typeof option !== 'object'
+        || typeof option.id !== 'string'
+        || typeof option.category !== 'string'
+        || !Object.prototype.hasOwnProperty.call(CLINIC_FORM_OPTION_LISTS, option.category)
+        || typeof option.label !== 'string'
+        || typeof option.value !== 'string'
+        || typeof option.active !== 'boolean'
+        || !Number.isInteger(option.sortOrder)) {
+        throw new Error('The clinic API returned an invalid form-option entry.');
+      }
+      return {
+        id: option.id,
+        clientKey: option.id,
+        category: option.category,
+        value: option.value,
+        label: option.label,
+        active: option.active,
+        sortOrder: option.sortOrder,
+      };
+    });
+    clinicFormOptionsLoaded = true;
+    clinicFormOptionsDirty = false;
+    renderClinicFormOptionChoices();
+    renderClinicFormOptionEditor();
+  }
+
+  function addClinicFormOption(event) {
+    event.preventDefault();
+    const category = document.getElementById('clinicFormOptionList').value;
+    const label = document.getElementById('clinicFormOptionLabel').value.trim();
+    const usesValue = CLINIC_FORM_OPTION_LISTS[category]?.usesValue === true;
+    const value = usesValue
+      ? document.getElementById('clinicFormOptionValue').value.trim()
+      : label;
+    const duplicate = clinicFormOptionsFor(category)
+      .some((option) => option.value.trim().toLocaleLowerCase() === value.toLocaleLowerCase());
+    if (!label || !value || duplicate) {
+      showToast(duplicate ? 'That option already exists in this list.' : 'Enter a label and value before adding an option.');
+      return;
+    }
+
+    clinicFormOptions.push({
+      id: null,
+      clientKey: `new-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      category,
+      value,
+      label,
+      active: true,
+      sortOrder: clinicFormOptionsFor(category).length,
+    });
+    event.currentTarget.reset();
+    renderClinicFormOptionEditor();
+    markClinicFormOptionsDirty();
+  }
+
+  function moveClinicFormOption(button) {
+    const row = button.closest('[data-clinic-form-option-key]');
+    const option = clinicFormOptions.find((entry) => entry.clientKey === row?.dataset.clinicFormOptionKey);
+    if (!option) return;
+    const options = clinicFormOptionsFor(option.category);
+    const index = options.findIndex((entry) => entry.clientKey === option.clientKey);
+    const nextIndex = index + Number(button.dataset.clinicFormOptionMove);
+    if (nextIndex < 0 || nextIndex >= options.length) return;
+    [options[index], options[nextIndex]] = [options[nextIndex], options[index]];
+    options.forEach((entry, order) => { entry.sortOrder = order; });
+    renderClinicFormOptionEditor();
+    markClinicFormOptionsDirty();
+  }
+
+  function updateClinicFormOptionFromInput(input) {
+    const row = input.closest('[data-clinic-form-option-key]');
+    const option = clinicFormOptions.find((entry) => entry.clientKey === row?.dataset.clinicFormOptionKey);
+    if (!option) return;
+    if (input.matches('[data-clinic-form-option-active]')) {
+      option.active = input.checked;
+    } else {
+      const field = input.dataset.clinicFormOptionField;
+      option[field] = input.value.trim();
+      if (field === 'label' && !CLINIC_FORM_OPTION_LISTS[option.category]?.usesValue) {
+        option.value = input.value.trim();
+      }
+    }
+    markClinicFormOptionsDirty();
+  }
+
+  async function saveClinicFormOptions() {
+    const button = document.getElementById('saveClinicFormOptions');
+    button.disabled = true;
+    try {
+      const result = await apiRequest('/clinic/form-options', {
+        method: 'PUT',
+        body: JSON.stringify({
+          items: clinicFormOptions.map((option) => ({
+            ...(option.id ? { id: option.id } : {}),
+            category: option.category,
+            value: option.value,
+            label: option.label,
+            active: option.active,
+            sortOrder: option.sortOrder,
+          })),
+        }),
+      });
+      applyClinicFormOptions(result);
+      showToast('Clinic form options saved.');
+    } catch (error) {
+      console.error('Unable to save clinic form options.', error);
+      document.getElementById('clinicFormOptionsStatus').textContent = 'Save failed';
+      showToast(error instanceof Error ? error.message : 'Unable to save clinic form options.');
+    } finally {
+      renderClinicFormOptionEditor();
+    }
+  }
+
+  function canViewClinicSection(section) {
+    if (!getStoredApiToken()) return false;
+    if (WORKSPACE_MODE === 'doctor' && !['doctor', 'doctor-dashboard', 'prescriptions', 'pharmacy'].includes(section)) return false;
+    if (WORKSPACE_MODE === 'nurse'
+      && !['nurse', 'patients', 'appointments', 'prescriptions', 'consumables', 'pharmacy'].includes(section)) return false;
+    if (WORKSPACE_MODE === 'front-office'
+      && !['overview', 'patients', 'appointments', 'consumables', 'pharmacy', 'billing'].includes(section)) return false;
+    const access = {
+      overview: staffHasPermission('dashboard', 'view'),
+      appointments: staffHasPermission('front_desk', 'view') || staffHasPermission('queue_management', 'view'),
+      patients: staffHasPermission('patient_management', 'view') || staffHasPermission('patient_registration', 'view'),
+      doctor: staffHasPermission('doctor_workspace', 'view'),
+      'doctor-dashboard': staffHasPermission('dashboard', 'view') && staffHasPermission('doctor_workspace', 'view'),
+      nurse: staffHasPermission('nurse_workspace', 'view'),
+      prescriptions: staffHasPermission('prescription', 'view'),
+      consumables: staffHasPermission('medicine_stock', 'view'),
+      pharmacy: staffHasPermission('pharmacy', 'view') || staffHasPermission('medicine_stock', 'view'),
+      finance: staffHasPermission('finance', 'view'),
+      billing: staffHasPermission('billing', 'view'),
+      team: staffHasPermission('team_staff', 'view') || staffHasPermission('staff_self_service', 'view'),
+      activity: staffHasPermission('team_staff', 'view'),
+      reports: staffHasPermission('reports', 'view'),
+      'form-options': canAccessAdminWorkspace() && staffHasPermission('settings', 'manage'),
+      settings: staffHasPermission('settings', 'view'),
+    };
+    return Boolean(access[section]);
+  }
+
+  function applyRoleNavigationVisibility() {
+    document.querySelectorAll('.nav-link[data-section]').forEach((link) => {
+      link.classList.toggle('hidden', !canViewClinicSection(link.dataset.section));
+    });
+    const navigation = document.querySelector('.navigation');
+    let activeCategory = null;
+    let categoryHasVisibleLink = false;
+    for (const child of navigation.children) {
+      if (child.classList.contains('nav-category')) {
+        if (activeCategory) activeCategory.classList.toggle('hidden', !categoryHasVisibleLink);
+        activeCategory = child;
+        categoryHasVisibleLink = false;
+      } else if (child.matches('.nav-link') && !child.classList.contains('hidden')) {
+        categoryHasVisibleLink = true;
+      }
+    }
+    if (activeCategory) activeCategory.classList.toggle('hidden', !categoryHasVisibleLink);
+    updateWorkspacePortalOptions();
+  }
+
+  function getWorkspaceHome() {
+    const preferred = WORKSPACE_MODE === 'doctor' ? 'doctor'
+      : WORKSPACE_MODE === 'nurse' ? 'nurse'
+        : WORKSPACE_MODE === 'front-office' ? 'patients' : 'overview';
+    if (canViewClinicSection(preferred)) return preferred;
+    return [...document.querySelectorAll('.nav-link[data-section]')]
+      .find((link) => canViewClinicSection(link.dataset.section))
+      ?.dataset.section || '';
+  }
+
+  function applyStaffPermissionVisibility() {
+    const tabAccess = {
+      members: staffHasPermission('team_staff', 'view'),
+      roles: staffHasPermission('team_staff', 'manage'),
+      attendance: staffHasPermission('staff_self_service', 'view'),
+      leave: staffHasPermission('staff_self_service', 'view'),
+      activity: staffHasPermission('team_staff', 'view'),
+    };
+    document.querySelectorAll('[data-staff-tab]').forEach((button) => {
+      button.classList.toggle('hidden', !tabAccess[button.dataset.staffTab]);
+    });
+    document.querySelector('.nav-link[data-section="team"]').classList.toggle(
+      'hidden',
+      !Object.values(tabAccess).some(Boolean),
+    );
+    document.getElementById('staffAddButton').classList.toggle('hidden', !(staffHasPermission('team_staff', 'create') && staffHasPermission('team_staff', 'view')));
+    document.getElementById('staffAddNurseButton').classList.toggle('hidden', !(staffHasPermission('team_staff', 'create') && staffHasPermission('team_staff', 'view')));
+    document.getElementById('staffAddRoleButton').classList.toggle('hidden', !staffHasPermission('team_staff', 'manage'));
+    document.getElementById('staffRequestLeaveButton').classList.toggle('hidden', !staffHasPermission('staff_self_service', 'create'));
+    document.getElementById('staffSaveAttendanceButton').classList.toggle('hidden', !staffHasPermission('team_staff', 'edit'));
+    if (!tabAccess[staffModuleState.tab]) {
+      staffModuleState.tab = tabAccess.members ? 'members' : tabAccess.attendance ? 'attendance' : tabAccess.leave ? 'leave' : '';
+    }
+    if (!staffModuleState.tab) {
+      showToast('Your role does not have access to Team & Staff.');
+      return false;
+    }
+    document.querySelectorAll('[data-staff-tab]').forEach((button) => {
+      const active = button.dataset.staffTab === staffModuleState.tab;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('[data-staff-panel]').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.staffPanel !== staffModuleState.tab);
+    });
+    return true;
+  }
+
+  function setStaffTab(tab) {
+    const tabButton = document.querySelector(`[data-staff-tab="${tab}"]`);
+    if (!tabButton || tabButton.classList.contains('hidden')) {
+      showToast('Your role does not have access to this section.');
+      return;
+    }
+    staffModuleState.tab = tab;
+    document.querySelectorAll('[data-staff-tab]').forEach((button) => {
+      const active = button.dataset.staffTab === tab;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('[data-staff-panel]').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.staffPanel !== tab);
+    });
+    const request = tab === 'members' ? loadStaffMembers()
+      : tab === 'roles' ? loadStaffRoles()
+      : tab === 'attendance' ? loadStaffAttendance()
+      : tab === 'leave' ? loadStaffLeave()
+      : loadStaffActivity();
+    void request.catch((error) => showToast(error.message || 'Unable to load Team & Staff data.'));
+  }
+
+  async function loadActivityMonitor() {
+    if (!isApiConnected()) {
+      document.getElementById('activityResultCount').textContent = 'Sign in as an administrator to load records.';
+      document.getElementById('activityTableBody').innerHTML = '';
+      return;
+    }
+    const search = document.getElementById('activitySearch').value.trim();
+    const moduleKey = document.getElementById('activityModuleFilter').value;
+    const result = await apiRequest(`/audit${staffQueryString({
+      search,
+      module: moduleKey,
+      page: activityModuleState.page,
+      limit: 25,
+    })}`);
+    activityModuleState.items = result.items || [];
+    activityModuleState.pages = result.pages || 1;
+    document.getElementById('activityTodayCount').textContent = String(result.summary?.today ?? 0);
+    document.getElementById('activityFailedCount').textContent = String(result.summary?.failedToday ?? 0);
+    document.getElementById('activityPermissionCount').textContent = String(result.summary?.permissionChangesToday ?? 0);
+    document.getElementById('activityResultCount').textContent = `${result.total || 0} activity record${result.total === 1 ? '' : 's'}`;
+    document.getElementById('activityPageLabel').textContent = `Page ${result.page || 1} of ${result.pages || 1}`;
+    document.getElementById('activityPreviousPage').disabled = (result.page || 1) <= 1;
+    document.getElementById('activityNextPage').disabled = (result.page || 1) >= (result.pages || 1);
+    document.getElementById('activityTableBody').innerHTML = activityModuleState.items.map((item) => {
+      const profile = item.user?.staffProfile;
+      const employeeName = item.employeeName || (profile ? `${profile.firstName} ${profile.lastName}`.trim() : item.user?.email) || 'System';
+      const employeeId = item.employeeId || profile?.employeeId || '—';
+      const changeCount = item.changeDetails?.length || 0;
+      return `<tr>
+        <td data-label="Date & time">${escapeHtml(new Date(item.createdAt).toLocaleString())}</td>
+        <td data-label="Employee"><b>${escapeHtml(employeeName)}</b><small class="team-subtext">${escapeHtml(employeeId)}</small></td>
+        <td data-label="Module">${escapeHtml(item.module || item.resource || '—')}</td>
+        <td data-label="Action">${escapeHtml(String(item.action || '').replace(/_/g, ' '))}</td>
+        <td data-label="Record reference">${escapeHtml(item.resourceId || '—')}</td>
+        <td data-label="Result"><span class="team-status ${item.result === 'FAILURE' ? 'inactive' : ''}">${escapeHtml(item.result || 'SUCCESS')}</span></td>
+        <td data-label="Details"><button type="button" class="action-button" data-audit-detail="${escapeHtml(item.id)}">${changeCount ? `${changeCount} change${changeCount === 1 ? '' : 's'}` : 'View'}</button></td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadTeamStaff(force = false) {
+    if (!force && staffModuleState.loadedAt && Date.now() - staffModuleState.loadedAt < 30_000) return;
+    if (teamStaffLoadPromise) return teamStaffLoadPromise;
+    teamStaffLoadPromise = loadTeamStaffData();
+    try {
+      if (await teamStaffLoadPromise) staffModuleState.loadedAt = Date.now();
+    } finally {
+      teamStaffLoadPromise = null;
+    }
+  }
+
+  async function loadTeamStaffData() {
+    const notice = document.getElementById('staffApiNotice');
+    const connected = isApiConnected();
+    notice.classList.toggle('hidden', connected);
+    if (!connected) {
+      staffModuleState.members = [];
+      staffModuleState.roles = [];
+      document.getElementById('staffAddButton').classList.remove('hidden');
+      document.getElementById('staffAddNurseButton').classList.remove('hidden');
+      document.getElementById('staffAddRoleButton').classList.add('hidden');
+      document.getElementById('staffSaveAttendanceButton').classList.add('hidden');
+      document.getElementById('staffRequestLeaveButton').classList.add('hidden');
+      document.getElementById('staffMemberCount').textContent = 'Sign in to load clinic staff records.';
+      document.getElementById('staffAttendanceCount').textContent = '—';
+      renderStaffMembers();
+      return false;
+    }
+    try {
+      if (!staffModuleState.permissionsLoaded) {
+        const permissions = await apiRequest('/staff/permissions/me');
+        staffModuleState.permissions = permissions.permissions || [];
+        staffModuleState.permissionsLoaded = true;
+      }
+      if (!applyStaffPermissionVisibility()) return false;
+      const requests = [];
+      if (staffHasPermission('team_staff', 'view')) {
+        requests.push(loadStaffRoles(), loadStaffMembers());
+      }
+      if (staffHasPermission('staff_self_service', 'view') || staffHasPermission('team_staff', 'view')) requests.push(loadStaffAttendance());
+      if (staffModuleState.tab === 'leave') requests.push(loadStaffLeave());
+      if (staffModuleState.tab === 'activity') requests.push(loadStaffActivity());
+      await Promise.all(requests);
+      return true;
+    } catch (error) {
+      console.error('Unable to load Team & Staff.', error);
+      showToast(error.message || 'Unable to load staff data.');
+      return false;
+    }
+  }
+
+  async function loadStaffRoles() {
+    if (!isApiConnected()) return;
+    const result = await apiRequest('/staff/roles');
+    staffModuleState.roles = result.items || [];
+    staffModuleState.modules = result.modules || [];
+    staffModuleState.actions = result.actions || STAFF_PERMISSION_ACTIONS;
+    const filter = document.getElementById('staffRoleFilter');
+    const selected = filter.value;
+    filter.innerHTML = `<option value="">All roles</option>${staffModuleState.roles.map((role) => `<option value="${escapeHtml(role.id)}">${escapeHtml(role.name)}</option>`).join('')}`;
+    filter.value = selected;
+    const roleOptions = `<option value="">Select a role</option>${staffModuleState.roles.map((role) => `<option value="${escapeHtml(role.id)}">${escapeHtml(role.name)}</option>`).join('')}`;
+    document.querySelector('#staffMemberForm [name="roleId"]').innerHTML = roleOptions;
+    renderStaffRoles();
+  }
+
+  async function loadStaffMembers() {
+    if (!isApiConnected()) return;
+    const query = {
+      search: document.getElementById('staffSearch').value.trim(),
+      status: document.getElementById('staffStatusFilter').value,
+      roleId: document.getElementById('staffRoleFilter').value,
+      department: document.getElementById('staffDepartmentFilter').value,
+      page: staffModuleState.currentPage,
+      limit: 20,
+    };
+    const result = await apiRequest(`/staff/members${staffQueryString(query)}`);
+    staffModuleState.members = result.items || [];
+    staffModuleState.currentPage = result.page || 1;
+    staffModuleState.pages = result.pages || 1;
+    document.getElementById('staffTotalCount').textContent = String(result.summary?.totalMembers ?? 0);
+    document.getElementById('staffActiveCount').textContent = String(result.summary?.active ?? 0);
+    document.getElementById('staffLoginCount').textContent = String(result.summary?.withLogin ?? 0);
+    document.getElementById('staffMemberCount').textContent = `${result.total || 0} staff member${result.total === 1 ? '' : 's'}`;
+    document.getElementById('staffPageLabel').textContent = `Page ${result.page || 1} of ${result.pages || 1}`;
+    document.getElementById('staffPreviousPage').disabled = staffModuleState.currentPage <= 1;
+    document.getElementById('staffNextPage').disabled = staffModuleState.currentPage >= staffModuleState.pages;
+    renderStaffMembers();
+  }
+
+  function presentStaffInvitation(result, purpose = 'staff account') {
+    if (result.emailDelivery?.status === 'sent') {
+      showToast(`Invitation email sent to ${result.emailDelivery.recipient}.`);
+      return true;
+    }
+    if (result.invitationToken) {
+      const invitationUrl = new URL('/register', window.location.origin);
+      invitationUrl.searchParams.set('token', result.invitationToken);
+      const detail = result.emailDelivery?.message || 'Invitation email could not be sent.';
+      showToast(detail);
+      window.prompt(
+        `Share this one-time ${purpose} link securely. It expires in 7 days:`,
+        invitationUrl.href,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  async function prepareNurseCreationAccess() {
+    const [permissionResult] = await Promise.all([
+      apiRequest('/staff/permissions/me'),
+      loadStaffRoles(),
+      loadStaffMembers(),
+    ]);
+    if (!Array.isArray(permissionResult.permissions)) {
+      throw new Error('The clinic API returned an invalid permission profile.');
+    }
+    staffModuleState.permissions = permissionResult.permissions;
+    staffModuleState.permissionsLoaded = true;
+    financeModuleState.permissions = permissionResult.permissions;
+    financeModuleState.permissionsLoaded = true;
+    if (!staffHasPermission('team_staff', 'view') || !staffHasPermission('team_staff', 'create')) {
+      throw new Error('You do not have permission to create staff login access.');
+    }
+    const nurseRole = staffModuleState.roles.find((role) => role.systemRole === 'NURSE');
+    if (!nurseRole) throw new Error('The Nurse role is not available for this clinic.');
+    applyRoleNavigationVisibility();
+    if (!applyStaffPermissionVisibility()) {
+      throw new Error('Your role does not have access to Team & Staff.');
+    }
+    renderStaffMembers();
+    renderStaffRoles();
+    return nurseRole;
+  }
+
+  function renderStaffMembers() {
+    const body = document.getElementById('staffMembersBody');
+    const empty = document.getElementById('staffMembersEmpty');
+    body.innerHTML = staffModuleState.members.map((member) => `<tr>
+      <td data-label="Employee ID">${escapeHtml(member.employeeId)}</td>
+      <td data-label="Staff member"><div class="patient-cell"><span class="patient-avatar">${escapeHtml(initials(`${member.firstName} ${member.lastName}`))}</span><span><b>${escapeHtml(`${member.firstName} ${member.lastName}`.trim())}</b><small>${escapeHtml(member.email || member.phone)}</small></span></div></td>
+      <td data-label="Role / department"><b>${escapeHtml(member.role?.name || '—')}</b><small class="team-subtext">${escapeHtml(member.jobTitle || '')} · ${escapeHtml(member.department || '')}</small>${staffMemberLoginRolesMarkup(member)}</td>
+      <td data-label="Employment">${escapeHtml(String(member.employmentType || '').replace(/_/g, ' '))}</td>
+      <td data-label="Status">${staffStatusMarkup(member.status)}</td>
+      <td data-label="Login access">${member.loginAccessEnabled ? '<span class="team-status">Enabled</span>' : '<span class="team-status inactive">Not enabled</span>'}</td>
+      <td data-label="Actions"><span class="row-actions">${staffHasPermission('team_staff', 'edit') ? `<button type="button" class="action-button" data-edit-staff="${escapeHtml(member.id)}">Edit</button>` : ''}${staffHasPermission('team_staff', 'manage') && member.loginAccessEnabled ? `<button type="button" class="action-button" data-staff-login-reset="${escapeHtml(member.id)}">Reset password</button>` : ''}${staffHasPermission('team_staff', 'manage') ? `<button type="button" class="action-button" data-staff-login="${escapeHtml(member.id)}" data-enabled="${member.loginAccessEnabled ? 'true' : 'false'}">${member.loginAccessEnabled ? 'Disable login' : 'Invite'}</button>` : ''}${staffHasPermission('team_staff', 'delete') && member.status === 'ACTIVE' ? `<button type="button" class="action-button danger" data-archive-staff="${escapeHtml(member.id)}">Archive</button>` : ''}</span></td>
+    </tr>`).join('');
+    empty.classList.toggle('hidden', staffModuleState.members.length > 0);
+  }
+
+  function staffMemberLoginRolesMarkup(member) {
+    const roleCodes = Array.isArray(member.loginRoles) ? member.loginRoles : [];
+    if (roleCodes.length < 2) return '';
+    const labels = roleCodes.map((roleCode) => {
+      const canonicalRole = roleCode === 'RECEPTIONIST' ? 'NURSE' : roleCode;
+      return staffModuleState.roles.find((role) => role.systemRole === canonicalRole)?.name
+        || String(canonicalRole).replace(/_/g, ' ');
+    });
+    return `<small class="team-subtext">One login: ${labels.map(escapeHtml).join(' · ')}</small>`;
+  }
+
+  function renderStaffRoles() {
+    const container = document.getElementById('staffRoleList');
+    container.innerHTML = staffModuleState.roles.length
+      ? staffModuleState.roles.map((role) => `<article class="team-role-card">
+          <header><div><h3>${escapeHtml(role.name)}</h3><p>${role.isBuiltIn ? 'Built-in clinic role' : 'Custom clinic role'}${role.systemRole ? ` · ${escapeHtml(String(role.systemRole).replace(/_/g, ' '))}` : ''}</p></div>${staffHasPermission('team_staff', 'manage') ? `<button class="action-button" type="button" data-edit-staff-role="${escapeHtml(role.id)}">Edit access</button>` : ''}</header>
+          <div class="team-role-meta"><span>${Number(role.assignedCount || 0)} assigned staff</span><span>${role.permissions.filter((permission) => permission.enabled).length} permissions enabled</span></div>
+        </article>`).join('')
+      : '<div class="empty-state"><b>No roles available</b><p>Refresh to load the clinic role templates.</p></div>';
+  }
+
+  async function loadStaffAttendance() {
+    if (!isApiConnected()) return;
+    const dateInput = document.getElementById('staffAttendanceDate');
+    if (!dateInput.value) dateInput.value = dateKey(today);
+    const result = await apiRequest(`/staff/attendance${staffQueryString({ date: dateInput.value })}`);
+    staffModuleState.attendance = result.items || [];
+    const summary = result.summary || {};
+    document.getElementById('staffAttendanceCount').textContent = `${summary.present || 0}/${summary.totalStaff || 0}`;
+    document.getElementById('staffAttendanceSummary').innerHTML = [
+      ['Active staff', summary.activeStaff ?? summary.totalStaff ?? 0],
+      ['Present today', summary.present || 0],
+      ['On leave', summary.onLeave || 0],
+      ['Pending leave requests', summary.pendingLeaveRequests || 0],
+    ].map(([label, count]) => `<div class="attendance-summary-card"><span>${escapeHtml(label)}</span><b>${Number(count)}</b></div>`).join('');
+    renderStaffAttendance();
+  }
+
+  function renderStaffAttendance() {
+    const body = document.getElementById('staffAttendanceBody');
+    const selectedDateIsToday = document.getElementById('staffAttendanceDate').value === dateKey(today);
+    body.innerHTML = staffModuleState.attendance.map((entry) => {
+      const hours = entry.workingMinutes === null ? '—' : `${(entry.workingMinutes / 60).toFixed(1)} h`;
+      const canEdit = staffHasPermission('team_staff', 'edit');
+      return `<tr data-attendance-row="${escapeHtml(entry.staffId)}">
+        <td data-label="Staff"><b>${escapeHtml(entry.name)}</b><small class="team-subtext">${escapeHtml(entry.employeeId)}</small></td>
+        <td data-label="Role">${escapeHtml(entry.role || entry.department || '—')}</td>
+        <td data-label="Status"><select class="attendance-row-select" data-attendance-status aria-label="Attendance status for ${escapeHtml(entry.name)}" ${canEdit ? '' : 'disabled'}>
+          ${[['PRESENT','Present'],['ABSENT','Absent'],['LATE','Late'],['HALF_DAY','Half-day'],['ON_LEAVE','On Leave']].map(([value,label]) => `<option value="${value}" ${entry.status === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></td>
+        <td data-label="Check in"><input class="attendance-time-input" type="time" data-attendance-check-in value="${escapeHtml(entry.checkInTime || '')}" aria-label="Check-in time for ${escapeHtml(entry.name)}" ${canEdit ? '' : 'disabled'} /></td>
+        <td data-label="Check out"><input class="attendance-time-input" type="time" data-attendance-check-out value="${escapeHtml(entry.checkOutTime || '')}" aria-label="Check-out time for ${escapeHtml(entry.name)}" ${canEdit ? '' : 'disabled'} /></td>
+        <td data-label="Hours">${escapeHtml(hours)}</td>
+        <td data-label="Actions"><span class="row-actions">${selectedDateIsToday && !entry.checkInAt && entry.status !== 'ON_LEAVE' && staffHasPermission('staff_self_service', 'manage') ? `<button type="button" class="action-button" data-attendance-action="check-in" data-staff-id="${escapeHtml(entry.staffId)}">Check in</button>` : ''}${selectedDateIsToday && entry.checkInAt && !entry.checkOutAt && staffHasPermission('staff_self_service', 'manage') ? `<button type="button" class="action-button" data-attendance-action="check-out" data-staff-id="${escapeHtml(entry.staffId)}">Check out</button>` : ''}${canEdit ? `<button type="button" class="action-button" data-correct-attendance="${escapeHtml(entry.staffId)}">Correct</button>` : ''}</span></td>
+      </tr>`;
+    }).join('');
+    document.getElementById('staffAttendanceEmpty').classList.toggle('hidden', staffModuleState.attendance.length > 0);
+  }
+
+  async function loadStaffLeave() {
+    if (!isApiConnected()) return;
+    const result = await apiRequest(`/staff/leave${staffQueryString({
+      from: document.getElementById('staffLeaveFrom').value,
+      to: document.getElementById('staffLeaveTo').value,
+      limit: 100,
+    })}`);
+    staffModuleState.leaveRequests = result.items || [];
+    renderStaffLeave();
+  }
+
+  function renderStaffLeave() {
+    const filter = document.getElementById('staffLeaveStatusFilter').value;
+    const items = staffModuleState.leaveRequests.filter((request) => !filter || request.status === filter);
+    document.getElementById('staffLeaveBody').innerHTML = items.map((request) => `<tr>
+      <td data-label="Staff member"><b>${escapeHtml(`${request.staff.firstName} ${request.staff.lastName}`.trim())}</b><small class="team-subtext">${escapeHtml(request.staff.employeeId)}</small></td>
+      <td data-label="Leave type">${escapeHtml(request.leaveType)}</td>
+      <td data-label="Dates">${escapeHtml(formatDate(String(request.startDate).slice(0, 10)))} – ${escapeHtml(formatDate(String(request.endDate).slice(0, 10)))}</td>
+      <td data-label="Days">${Number(request.numberOfDays)}</td>
+      <td data-label="Reason"><span class="team-reason" title="${escapeHtml(request.reason)}">${escapeHtml(request.reason)}</span></td>
+      <td data-label="Status">${staffStatusMarkup(request.status)}</td>
+      <td data-label="Actions"><span class="row-actions">${request.status === 'PENDING' && staffHasPermission('team_staff', 'manage') ? `<button type="button" class="action-button" data-review-leave="${escapeHtml(request.id)}" data-status="APPROVED">Approve</button><button type="button" class="action-button danger" data-review-leave="${escapeHtml(request.id)}" data-status="REJECTED">Reject</button>` : ''}${request.status === 'PENDING' && staffHasPermission('staff_self_service', 'edit') ? `<button type="button" class="action-button" data-cancel-leave="${escapeHtml(request.id)}">Cancel</button>` : ''}${request.supportingDocumentName ? `<button type="button" class="action-button" data-leave-document="${escapeHtml(request.id)}">Document</button>` : ''}</span></td>
+    </tr>`).join('');
+    document.getElementById('staffLeaveEmpty').classList.toggle('hidden', items.length > 0);
+  }
+
+  async function loadStaffActivity() {
+    if (!isApiConnected()) return;
+    const result = await apiRequest(`/staff/activity${staffQueryString({
+      from: document.getElementById('staffActivityFrom').value,
+      to: document.getElementById('staffActivityTo').value,
+      limit: 50,
+    })}`);
+    staffModuleState.activity = result.items || [];
+    document.getElementById('staffActivityBody').innerHTML = staffModuleState.activity.map((entry) => `<tr>
+      <td data-label="Date & time">${escapeHtml(formatDateTime(entry.occurredAt))}</td>
+      <td data-label="Staff member"><b>${escapeHtml(entry.staffName || 'System')}</b><small class="team-subtext">${escapeHtml(entry.employeeId || '')}</small></td>
+      <td data-label="Action">${escapeHtml(String(entry.activity || '').replace(/_/g, ' '))}</td>
+      <td data-label="Record">${escapeHtml(entry.module || '—')}</td>
+    </tr>`).join('');
+    document.getElementById('staffActivityEmpty').classList.toggle('hidden', staffModuleState.activity.length > 0);
+  }
+
+  const FINANCE_CATEGORY_LABELS = {
+    CONSULTATION: 'Consultation',
+    PHARMACY_SALE: 'Pharmacy sale',
+    OTHER_INCOME: 'Other income',
+    OFFICE_EXPENSE: 'Office expense',
+    RENT: 'Rent',
+    UTILITIES: 'Utilities',
+    SUPPLIES: 'Supplies',
+    EQUIPMENT: 'Equipment',
+    OTHER_EXPENSE: 'Other expense',
+    STAFF_SALARY: 'Staff salary',
+    REFUND: 'Payment refund',
+  };
+
+  function financeHasPermission(action) {
+    return financeModuleState.permissions.some((permission) =>
+      permission.moduleKey === 'finance'
+      && permission.enabled
+      && (permission.actionKey === action || (action !== 'manage' && permission.actionKey === 'manage'))
+    );
+  }
+
+  function financeMonthValue() {
+    const input = document.getElementById('financeMonth');
+    if (!input.value) input.value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+    return input.value;
+  }
+
+  function financeCategoryLabel(category) {
+    return FINANCE_CATEGORY_LABELS[category] || String(category || 'Other').replace(/_/g, ' ').toLowerCase().replace(/^./, (letter) => letter.toUpperCase());
+  }
+
+  function renderFinanceHeads(containerId, items) {
+    const container = document.getElementById(containerId);
+    container.innerHTML = items.length
+      ? items.map((item) => `<div class="finance-head-row"><span>${escapeHtml(financeCategoryLabel(item.category))}</span><b>${escapeHtml(money(item.amount))}</b></div>`).join('')
+      : '<p class="finance-empty-note">No confirmed transactions in this period.</p>';
+  }
+
+  function renderFinanceAccountOptions() {
+    const activeAccounts = financeModuleState.accounts.filter((account) => account.active);
+    const accountOptions = activeAccounts.map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)} · ${escapeHtml(money(account.balance))}</option>`).join('');
+    ['financeEntryAccount', 'financeExpenseAccount', 'financeLedgerAccount'].forEach((id) => {
+      const select = document.getElementById(id);
+      if (!select) return;
+      const previous = select.value;
+      const placeholder = id === 'financeEntryAccount' ? 'Select account' : 'All accounts';
+      select.innerHTML = `<option value="">${placeholder}</option>${accountOptions}`;
+      if (activeAccounts.some((account) => account.id === previous)) select.value = previous;
+    });
+    document.querySelectorAll('#payrollPaymentForm [name="accountId"]').forEach((select) => {
+      const previous = select.value;
+      select.innerHTML = `<option value="">Select account</option>${accountOptions}`;
+      if (activeAccounts.some((account) => account.id === previous)) select.value = previous;
+    });
+  }
+
+  function renderFinanceAccounts() {
+    const activeAccounts = financeModuleState.accounts.filter((account) => account.active);
+    document.getElementById('financeAccountsBody').innerHTML = financeModuleState.accounts.map((account) => `<tr>
+      <td data-label="Account"><b>${escapeHtml(account.name)}</b></td>
+      <td data-label="Type">${escapeHtml(String(account.accountType || '').toLowerCase().replace(/^./, (letter) => letter.toUpperCase()))}</td>
+      <td data-label="Opening balance">${escapeHtml(money(account.openingBalance))}</td>
+      <td data-label="Current balance"><b>${escapeHtml(money(account.balance))}</b></td>
+      <td data-label="Status">${account.active ? '<span class="team-status">Active</span>' : '<span class="team-status inactive">Inactive</span>'}</td>
+    </tr>`).join('');
+    document.getElementById('financeAccountStrip').innerHTML = activeAccounts.length
+      ? activeAccounts.map((account) => `<div class="finance-account-chip"><span>${escapeHtml(account.name)}</span><b>${escapeHtml(money(account.balance))}</b></div>`).join('')
+      : '<p class="finance-empty-note">No active finance accounts.</p>';
+  }
+
+  function renderFinanceOverview(overview) {
+    document.getElementById('financePeriodLabel').textContent = `· ${escapeHtml(overview.month)}`;
+    document.getElementById('financeNetProfit').textContent = money(overview.netProfit);
+    document.getElementById('financeIncome').textContent = money(overview.income);
+    document.getElementById('financeExpenses').textContent = money(overview.expenses);
+    document.getElementById('financeAccountBalance').textContent = money(overview.accountBalance);
+    renderFinanceHeads('financeIncomeHeads', overview.incomeByHead || []);
+    renderFinanceHeads('financeExpenseHeads', overview.expenseByHead || []);
+    const doctors = overview.doctorRevenue || [];
+    document.getElementById('financeDoctorRevenueBody').innerHTML = doctors.map((item) => `<tr><td data-label="Doctor">${escapeHtml(item.doctor)}</td><td data-label="Confirmed revenue">${escapeHtml(money(item.amount))}</td></tr>`).join('');
+    document.getElementById('financeDoctorRevenueEmpty').classList.toggle('hidden', doctors.length > 0);
+    const chart = overview.incomeVsExpense || [];
+    const largestValue = Math.max(1, ...chart.flatMap((item) => [Number(item.income), Number(item.expenses)]));
+    document.getElementById('financeTrendChart').innerHTML = chart.map((item) => {
+      const incomeHeight = Number(item.income) > 0 ? Math.max(3, (Number(item.income) / largestValue) * 100) : 0;
+      const expenseHeight = Number(item.expenses) > 0 ? Math.max(3, (Number(item.expenses) / largestValue) * 100) : 0;
+      const label = new Intl.DateTimeFormat('en', { month: 'short' }).format(new Date(`${item.month}-01T12:00:00`));
+      return `<div class="finance-trend-column" aria-label="${escapeHtml(`${item.month}: income ${money(item.income)}, expenses ${money(item.expenses)}`)}"><div class="finance-trend-bars"><i class="finance-trend-bar income" style="height:${incomeHeight}%"></i><i class="finance-trend-bar expense" style="height:${expenseHeight}%"></i></div><span class="finance-trend-label">${escapeHtml(label)}</span></div>`;
+    }).join('');
+  }
+
+  function renderFinanceLedger(items, bodyId, emptyId, isExpense = false) {
+    const body = document.getElementById(bodyId);
+    body.innerHTML = items.map((item) => {
+      const status = String(item.status || '').toLowerCase();
+      const confirmAction = item.status === 'PENDING' && financeHasPermission('edit')
+        ? `<button type="button" class="action-button" data-finance-confirm="${escapeHtml(item.id)}">Confirm</button>`
+        : '';
+      if (isExpense) {
+        return `<tr>
+          <td data-label="Date">${escapeHtml(formatDate(item.entryDate))}</td>
+          <td data-label="Category">${escapeHtml(financeCategoryLabel(item.category))}</td>
+          <td data-label="Description"><b>${escapeHtml(item.description)}</b>${item.reference ? `<small class="team-subtext">${escapeHtml(item.reference)}</small>` : ''}</td>
+          <td data-label="Account">${escapeHtml(item.account?.name || '—')}</td>
+          <td data-label="Status">${staffStatusMarkup(status)}</td>
+          <td data-label="Amount"><b>${escapeHtml(money(item.amount))}</b></td>
+          <td data-label="Action">${confirmAction || '—'}</td>
+        </tr>`;
+      }
+      return `<tr>
+        <td data-label="Date">${escapeHtml(formatDate(item.entryDate))}</td>
+        <td data-label="Type">${escapeHtml(financeCategoryLabel(item.entryType))}</td>
+        <td data-label="Head">${escapeHtml(financeCategoryLabel(item.category))}</td>
+        <td data-label="Account">${escapeHtml(item.account?.name || '—')}</td>
+        <td data-label="Reference">${escapeHtml(item.reference || '—')}</td>
+        <td data-label="Status">${staffStatusMarkup(status)}</td>
+        <td data-label="Amount"><b>${escapeHtml(money(item.amount))}</b></td>
+        <td data-label="Action">${confirmAction || '—'}</td>
+      </tr>`;
+    }).join('');
+    document.getElementById(emptyId).classList.toggle('hidden', items.length > 0);
+  }
+
+  async function loadFinanceLedger({ type = '', category = '', accountId = '', officeExpenses = false, bodyId, emptyId, expenses = false, pageKey = 'ledger' } = {}) {
+    const query = {
+      month: financeMonthValue(),
+      entryType: type,
+      category,
+      officeExpenses: officeExpenses ? 'true' : '',
+      accountId,
+      status: bodyId === 'financeLedgerBody' ? document.getElementById('financeLedgerStatus').value : '',
+      page: financeModuleState.pages[pageKey],
+      limit: 50,
+    };
+    const result = await apiRequest(`/finance/ledger${staffQueryString(query)}`);
+    const items = result.items || [];
+    renderFinanceLedger(items, bodyId, emptyId, expenses);
+    financeModuleState.pages[pageKey] = result.page || 1;
+    financeModuleState.pageCounts[pageKey] = Math.max(1, result.pages || 1);
+    const labelId = pageKey === 'ledger' ? 'financeLedgerPageLabel'
+      : pageKey === 'expenses' ? 'financeExpensesPageLabel' : 'financeOfficeExpensesPageLabel';
+    document.getElementById(labelId).textContent = `${result.total || 0} entries · page ${financeModuleState.pages[pageKey]} of ${financeModuleState.pageCounts[pageKey]}`;
+    document.querySelectorAll(`[data-finance-page="${pageKey}"]`).forEach((button) => {
+      button.disabled = button.dataset.direction === '-1'
+        ? financeModuleState.pages[pageKey] <= 1
+        : financeModuleState.pages[pageKey] >= financeModuleState.pageCounts[pageKey];
+    });
+    return result;
+  }
+
+  function renderPayroll(payroll) {
+    financeModuleState.payroll = payroll.items || [];
+    const summary = payroll.summary || {};
+    document.getElementById('financePayrollMonthLabel').textContent = payroll.month || financeMonthValue();
+    document.getElementById('financePayrollTotal').textContent = money(summary.totalPayroll);
+    document.getElementById('financePayrollPaid').textContent = money(summary.paid);
+    document.getElementById('financePayrollOutstanding').textContent = money(summary.outstanding);
+    document.getElementById('financePayrollBody').innerHTML = financeModuleState.payroll.map((item) => {
+      const isPaid = item.status === 'PAID';
+      const canEdit = financeHasPermission('edit') && !isPaid;
+      const canPay = financeHasPermission('manage') && item.id && !isPaid && Number(item.netPay) > 0;
+      const attendance = item.attendance || {};
+      const leaveDetails = `${Number(item.unpaidLeaveDays || 0)} LWP day${Number(item.unpaidLeaveDays || 0) === 1 ? '' : 's'}${Number(attendance.absentDays || 0) || Number(attendance.halfDays || 0) ? ` · ${Number(attendance.absentDays || 0)} absent, ${Number(attendance.halfDays || 0)} half-day` : ''}`;
+      return `<tr data-payroll-staff="${escapeHtml(item.staffId)}" data-payroll-id="${escapeHtml(item.id || '')}">
+        <td data-label="Staff"><b>${escapeHtml(item.name)}</b><small class="team-subtext">${escapeHtml(`${item.employeeId} · ${item.role}`)}</small></td>
+        <td data-label="Base"><input type="number" min="0" step="0.01" value="${escapeHtml(item.basePay)}" data-payroll-base ${canEdit ? '' : 'disabled'} aria-label="Base pay for ${escapeHtml(item.name)}" /></td>
+        <td data-label="Allowances"><input type="number" min="0" step="0.01" value="${escapeHtml(item.allowances)}" data-payroll-allowances ${canEdit ? '' : 'disabled'} aria-label="Allowances for ${escapeHtml(item.name)}" /></td>
+        <td data-label="Deductions"><input type="number" min="0" step="0.01" value="${escapeHtml(item.deductions)}" data-payroll-deductions ${canEdit ? '' : 'disabled'} aria-label="Other deductions for ${escapeHtml(item.name)}" /></td>
+        <td data-label="Leave / LWP"><span>${escapeHtml(leaveDetails)}</span><small class="team-subtext">${escapeHtml(money(item.leaveDeduction))} deduction</small></td>
+        <td data-label="Net pay"><b>${escapeHtml(money(item.netPay))}</b></td>
+        <td data-label="Status">${staffStatusMarkup(item.status)}</td>
+        <td data-label="Actions"><span class="row-actions">${canEdit ? `<button type="button" class="action-button" data-payroll-save="${escapeHtml(item.staffId)}">Save</button>` : ''}${canPay ? `<button type="button" class="action-button" data-payroll-pay="${escapeHtml(item.id)}">Pay</button>` : isPaid ? '<span class="team-status">Paid</span>' : '—'}</span></td>
+      </tr>`;
+    }).join('');
+    document.getElementById('financePayrollEmpty').classList.toggle('hidden', financeModuleState.payroll.length > 0);
+  }
+
+  async function loadFinancePanel(tab = financeModuleState.tab) {
+    const month = financeMonthValue();
+    if (tab === 'overview') {
+      const overview = await apiRequest(`/finance/overview${staffQueryString({ month })}`);
+      financeModuleState.overview = overview;
+      financeModuleState.accounts = overview.accounts || financeModuleState.accounts;
+      renderFinanceAccountOptions();
+      renderFinanceAccounts();
+      renderFinanceOverview(overview);
+      return;
+    }
+    if (tab === 'accounts') {
+      financeModuleState.accounts = await apiRequest('/finance/accounts');
+      renderFinanceAccountOptions();
+      renderFinanceAccounts();
+      return;
+    }
+    if (tab === 'payroll') {
+      const payroll = await apiRequest(`/finance/payroll${staffQueryString({ month })}`);
+      renderPayroll(payroll);
+      return;
+    }
+    if (tab === 'ledger') {
+      await loadFinanceLedger({
+        type: document.getElementById('financeLedgerType').value,
+        accountId: document.getElementById('financeLedgerAccount').value,
+        bodyId: 'financeLedgerBody',
+        emptyId: 'financeLedgerEmpty',
+      });
+      return;
+    }
+    if (tab === 'expenses' || tab === 'office-expenses') {
+      const category = '';
+      const accountId = tab === 'expenses' ? document.getElementById('financeExpenseAccount').value : '';
+      const ledgerRequest = loadFinanceLedger({
+        type: 'EXPENSE',
+        category,
+        accountId,
+        officeExpenses: tab === 'office-expenses',
+        bodyId: tab === 'expenses' ? 'financeExpensesBody' : 'financeOfficeExpensesBody',
+        emptyId: tab === 'expenses' ? 'financeExpensesEmpty' : 'financeOfficeExpensesEmpty',
+        expenses: true,
+        pageKey: tab,
+      });
+      if (tab === 'expenses') {
+        const overviewRequest = financeModuleState.overview?.month === month
+          ? Promise.resolve(financeModuleState.overview)
+          : apiRequest(`/finance/overview${staffQueryString({ month })}`);
+        const confirmedCountRequest = apiRequest(`/finance/ledger${staffQueryString({
+          month,
+          entryType: 'EXPENSE',
+          status: 'CONFIRMED',
+          limit: 1,
+        })}`);
+        const [, overview, confirmedCount] = await Promise.all([
+          ledgerRequest,
+          overviewRequest,
+          confirmedCountRequest,
+        ]);
+        financeModuleState.overview = overview;
+        document.getElementById('financeExpensePanelTotal').textContent = money(overview.expenses);
+        document.getElementById('financeExpensePeriodLabel').textContent = `· ${month}`;
+        const confirmedTotal = Number(confirmedCount.total || 0);
+        document.getElementById('financeExpenseEntryCount').textContent = `${confirmedTotal} confirmed entr${confirmedTotal === 1 ? 'y' : 'ies'} · all accounts`;
+        renderFinanceHeads('financeExpenseCategoryList', overview.expenseByHead || []);
+      } else await ledgerRequest;
+    }
+  }
+
+  async function loadFinance() {
+    const notice = document.getElementById('financeApiNotice');
+    const connected = isApiConnected();
+    notice.classList.toggle('hidden', connected);
+    if (!connected) {
+      financeModuleState.accounts = [];
+      financeModuleState.payroll = [];
+      ['financeNetProfit', 'financeIncome', 'financeExpenses', 'financeAccountBalance', 'financeExpensePanelTotal', 'financePayrollTotal', 'financePayrollPaid', 'financePayrollOutstanding'].forEach((id) => {
+        document.getElementById(id).textContent = '—';
+      });
+      ['financeLedgerBody', 'financeExpensesBody', 'financeOfficeExpensesBody', 'financePayrollBody', 'financeAccountsBody', 'financeDoctorRevenueBody', 'financeTrendChart', 'financeIncomeHeads', 'financeExpenseHeads', 'financeExpenseCategoryList', 'financeAccountStrip'].forEach((id) => {
+        document.getElementById(id).innerHTML = '';
+      });
+      ['financeLedgerPageLabel', 'financeExpensesPageLabel', 'financeOfficeExpensesPageLabel'].forEach((id) => {
+        document.getElementById(id).textContent = '0 entries';
+      });
+      ['financeAddEntryButton', 'financeAddExpenseButton', 'financeAddAccountButton'].forEach((id) => {
+        document.getElementById(id).classList.add('hidden');
+      });
+      document.querySelectorAll('[data-finance-open-entry], [data-finance-open-expense]').forEach((button) => button.classList.add('hidden'));
+      return;
+    }
+    try {
+      if (!financeModuleState.permissionsLoaded) {
+        const result = await apiRequest('/staff/permissions/me');
+        financeModuleState.permissions = result.permissions || [];
+        financeModuleState.permissionsLoaded = true;
+      }
+      const canView = financeHasPermission('view');
+      document.querySelector('.nav-link[data-section="finance"]')?.classList.toggle('hidden', !canView);
+      if (!canView) {
+        showToast('Your role does not have access to Finance.');
+        showView('overview');
+        return;
+      }
+      document.getElementById('financeAddEntryButton').classList.toggle('hidden', !financeHasPermission('create'));
+      document.getElementById('financeAddExpenseButton').classList.toggle('hidden', !financeHasPermission('create'));
+      document.getElementById('financeAddAccountButton').classList.toggle('hidden', !financeHasPermission('manage'));
+      document.querySelectorAll('[data-finance-open-entry], [data-finance-open-expense]').forEach((button) => {
+        button.classList.toggle('hidden', !financeHasPermission('create'));
+      });
+      const loadAccounts = !financeModuleState.accounts.length
+        && !['overview', 'accounts'].includes(financeModuleState.tab)
+        ? apiRequest('/finance/accounts')
+        : Promise.resolve(null);
+      const [accounts] = await Promise.all([loadAccounts, loadFinancePanel(financeModuleState.tab)]);
+      if (accounts) {
+        financeModuleState.accounts = accounts;
+        renderFinanceAccountOptions();
+      }
+    } catch (error) {
+      console.error('Unable to load Finance.', error);
+      notice.textContent = `Unable to load Finance data: ${error.message || 'Unknown error'}`;
+      notice.classList.remove('hidden');
+      showToast(error.message || 'Unable to load Finance data.');
+    }
+  }
+
+  function setFinanceTab(tab) {
+    const button = document.querySelector(`[data-finance-tab="${tab}"]`);
+    if (!button) return;
+    financeModuleState.tab = tab;
+    document.querySelectorAll('[data-finance-tab]').forEach((item) => {
+      const active = item === button;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('[data-finance-panel]').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.financePanel !== tab);
+    });
+    if (isApiConnected()) {
+      void loadFinancePanel(tab).catch((error) => {
+        console.error(`Unable to load Finance ${tab}.`, error);
+        showToast(error.message || `Unable to load ${tab}.`);
+      });
+    }
+  }
+
+  function openFinanceEntryModal(mode = 'entry') {
+    if (!financeHasPermission('create')) {
+      showToast('You do not have permission to create finance entries.');
+      return;
+    }
+    financeEntryMode = mode;
+    const form = document.getElementById('financeEntryForm');
+    form.reset();
+    const typeSelect = document.getElementById('financeEntryType');
+    typeSelect.value = mode === 'entry' ? 'INCOME' : 'EXPENSE';
+    typeSelect.disabled = mode !== 'entry';
+    document.getElementById('financeEntryModalTitle').textContent = mode === 'office' ? 'Add office expense' : mode === 'expense' ? 'Add expense' : 'Add finance entry';
+    document.querySelector('#financeEntryForm button[type="submit"]').textContent = mode === 'entry' ? 'Save pending entry' : 'Save pending expense';
+    document.getElementById('financeEntryForm').elements.namedItem('entryDate').value = dateKey(today);
+    const accountSelect = document.getElementById('financeEntryAccount');
+    accountSelect.innerHTML = `<option value="">Select account</option>${financeModuleState.accounts.filter((account) => account.active).map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)}</option>`).join('')}`;
+    const categorySelect = document.getElementById('financeEntryCategory');
+    const categories = typeSelect.value === 'INCOME'
+      ? [['CONSULTATION','Consultation'],['PHARMACY_SALE','Pharmacy sale'],['OTHER_INCOME','Other income']]
+      : [['OFFICE_EXPENSE','Office expense'],['RENT','Rent'],['UTILITIES','Utilities'],['SUPPLIES','Supplies'],['EQUIPMENT','Equipment'],['OTHER_EXPENSE','Other expense']];
+    categorySelect.innerHTML = categories.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+    if (mode === 'office') categorySelect.value = 'OFFICE_EXPENSE';
+    openModal('financeEntryModal');
+  }
+
+  function openPayrollPaymentModal(payrollId) {
+    if (!financeHasPermission('manage')) {
+      showToast('You do not have permission to pay payroll.');
+      return;
+    }
+    activePayrollPaymentId = payrollId;
+    const form = document.getElementById('payrollPaymentForm');
+    form.reset();
+    form.elements.namedItem('payrollId').value = payrollId;
+    const accountSelect = form.elements.namedItem('accountId');
+    accountSelect.innerHTML = `<option value="">Select account</option>${financeModuleState.accounts.filter((account) => account.active).map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)} · ${escapeHtml(money(account.balance))}</option>`).join('')}`;
+    openModal('payrollPaymentModal');
+  }
+
+  function setStaffSignature(dataUrl, changed = true) {
+    const form = document.getElementById('staffMemberForm');
+    const signatureField = form.elements.namedItem('signatureDataUrl');
+    const changedField = form.elements.namedItem('signatureChanged');
+    const preview = document.getElementById('staffSignaturePreview');
+    const canvas = document.getElementById('staffSignatureCanvas');
+    signatureField.value = dataUrl || '';
+    changedField.value = changed ? 'true' : 'false';
+    preview.classList.add('hidden');
+    const context = canvas.getContext('2d');
+    if (context) context.clearRect(0, 0, canvas.width, canvas.height);
+    if (dataUrl) {
+      preview.src = dataUrl;
+      preview.classList.remove('hidden');
+    }
+  }
+
+  function renderStaffAdditionalRoles(primaryRoleId, selectedRoleIds = [], hasLoginRoles = false) {
+    const section = document.getElementById('staffAdditionalRolesSection');
+    const container = document.getElementById('staffAdditionalRoles');
+    const form = document.getElementById('staffMemberForm');
+    const loginAccess = form.elements.namedItem('loginAccess').checked;
+    section.classList.toggle('hidden', !loginAccess && !hasLoginRoles);
+    const primaryRole = staffModuleState.roles.find((role) => role.id === primaryRoleId);
+    const options = staffModuleState.roles.filter((role) =>
+      role.systemRole
+      && (role.id === primaryRoleId || role.systemRole !== primaryRole?.systemRole)
+    );
+    container.innerHTML = options.length
+      ? options.map((role) => {
+        const isPrimaryRole = role.id === primaryRoleId;
+        return `<label class="staff-additional-role-option">
+          <input type="checkbox" ${isPrimaryRole ? '' : 'name="additionalRoleIds"'} value="${escapeHtml(role.id)}" ${isPrimaryRole ? 'checked disabled' : selectedRoleIds.includes(role.id) ? 'checked' : ''} />
+          <span>${escapeHtml(role.name)}${isPrimaryRole ? ' (primary role)' : ''}</span>
+        </label>`;
+      }).join('')
+      : '<p class="field-help">No additional built-in roles are available.</p>';
+  }
+
+  function openStaffMemberModal(member = null, defaults = {}) {
+    const form = document.getElementById('staffMemberForm');
+    form.reset();
+    const fields = form.elements;
+    fields.namedItem('id').value = member?.id || '';
+    document.getElementById('staffMemberModalTitle').textContent = member ? 'Edit staff member' : 'Add staff member';
+    fields.namedItem('firstName').value = member?.firstName || '';
+    fields.namedItem('lastName').value = member?.lastName || '';
+    fields.namedItem('dateOfBirth').value = member?.dateOfBirth ? String(member.dateOfBirth).slice(0, 10) : '';
+    fields.namedItem('gender').value = member?.gender || '';
+    fields.namedItem('phone').value = member?.phone || '';
+    fields.namedItem('email').value = member?.email || '';
+    fields.namedItem('address').value = member?.address || '';
+    fields.namedItem('jobTitle').value = member?.jobTitle || defaults.jobTitle || '';
+    fields.namedItem('department').value = member?.department || defaults.department || 'Clinical';
+    fields.namedItem('roleId').value = member?.roleId || member?.role?.id || defaults.roleId || '';
+    fields.namedItem('roleId').dataset.previousRoleId = fields.namedItem('roleId').value;
+    fields.namedItem('joiningDate').value = member?.joiningDate ? String(member.joiningDate).slice(0, 10) : dateKey(today);
+    fields.namedItem('employmentType').value = member?.employmentType || 'FULL_TIME';
+    fields.namedItem('status').value = member?.status || 'ACTIVE';
+    const managers = staffModuleState.members.filter((candidate) => candidate.id !== member?.id && candidate.status === 'ACTIVE');
+    if (member?.manager?.id && !managers.some((candidate) => candidate.id === member.manager.id)) {
+      managers.push({ ...member.manager, status: 'ACTIVE' });
+    }
+    fields.namedItem('reportingManagerId').innerHTML = `<option value="">No manager</option>${managers.map((candidate) => `<option value="${escapeHtml(candidate.id)}">${escapeHtml(`${candidate.firstName} ${candidate.lastName}`.trim())}</option>`).join('')}`;
+    fields.namedItem('reportingManagerId').value = member?.manager?.id || '';
+    const loginOption = form.querySelector('.staff-login-option');
+    loginOption.classList.toggle('hidden', Boolean(member));
+    fields.namedItem('loginAccess').checked = !member && defaults.loginAccess === true;
+    fields.namedItem('email').required = !member && defaults.loginAccess === true;
+    const loginRoles = Array.isArray(member?.loginRoles) ? member.loginRoles : [];
+    const canonicalLoginRoles = new Set(loginRoles.map((roleCode) =>
+      roleCode === 'RECEPTIONIST' ? 'NURSE' : roleCode
+    ));
+    const selectedRoleIds = staffModuleState.roles
+      .filter((role) =>
+        canonicalLoginRoles.has(role.systemRole)
+        && role.systemRole !== member?.role?.systemRole
+      )
+      .map((role) => role.id);
+    form.dataset.hasLoginRoles = String(loginRoles.length > 0);
+    renderStaffAdditionalRoles(fields.namedItem('roleId').value, selectedRoleIds, loginRoles.length > 0);
+    const advancedFields = document.getElementById('staffAdvancedFields');
+    const advancedToggle = form.querySelector('.staff-fields-toggle');
+    advancedFields.classList.add('hidden');
+    advancedToggle.setAttribute('aria-expanded', 'false');
+    advancedToggle.innerHTML = 'Show more fields <span aria-hidden="true">⌄</span>';
+    setStaffSignature(member?.signatureDataUrl || '', false);
+    openModal('staffMemberModal');
+  }
+
+  function openStaffRoleModal(role = null) {
+    const form = document.getElementById('staffRoleForm');
+    form.reset();
+    form.elements.namedItem('id').value = role?.id || '';
+    form.elements.namedItem('name').value = role?.isBuiltIn ? '' : role?.name || '';
+    form.elements.namedItem('name').disabled = Boolean(role?.isBuiltIn);
+    document.getElementById('staffRoleModalTitle').textContent = role ? `Edit ${role.name} permissions` : 'Create custom role';
+    const enabled = new Set((role?.permissions || []).filter((item) => item.enabled).map((item) => `${item.moduleKey}:${item.actionKey}`));
+    document.getElementById('staffPermissionMatrix').innerHTML = staffModuleState.modules.map(({ key, label }) => `<tr><td>${escapeHtml(label)}</td>${staffModuleState.actions.map((action) => {
+      const checked = enabled.has(`${key}:${action}`) ? ' checked' : '';
+      return `<td><label><input type="checkbox" data-staff-permission="${escapeHtml(key)}:${escapeHtml(action)}" aria-label="${escapeHtml(`${label} ${action}`)}"${checked} /></label></td>`;
+    }).join('')}</tr>`).join('');
+    form.elements.namedItem('name').readOnly = Boolean(role?.isBuiltIn);
+    form.elements.namedItem('name').disabled = false;
+    form.elements.namedItem('name').value = role?.name || '';
+    openModal('staffRoleModal');
+  }
+
+  async function submitStaffMember(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = form.querySelector('button[type="submit"]');
+    if (submitButton?.disabled) return;
+    const submitLabel = submitButton?.textContent || 'Save staff member';
+    const isEditing = Boolean(form.elements.namedItem('id').value);
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.textContent = isEditing ? 'Saving changes…' : 'Saving staff…';
+    }
+    form.setAttribute('aria-busy', 'true');
+    const fields = Object.fromEntries(new FormData(form).entries());
+    const id = String(fields.id || '');
+    const payload = {
+      firstName: fields.firstName,
+      lastName: fields.lastName || '',
+      dateOfBirth: fields.dateOfBirth || null,
+      gender: fields.gender || null,
+      phone: fields.phone,
+      email: fields.email || null,
+      address: fields.address || null,
+      jobTitle: fields.jobTitle,
+      department: fields.department,
+      roleId: fields.roleId,
+      joiningDate: fields.joiningDate,
+      employmentType: fields.employmentType,
+      status: fields.status,
+      reportingManagerId: fields.reportingManagerId || null,
+    };
+    if (fields.signatureChanged === 'true') {
+      payload.signatureDataUrl = fields.signatureDataUrl || null;
+    }
+    const hasLoginRoles = form.dataset.hasLoginRoles === 'true';
+    if (!id && form.elements.namedItem('loginAccess').checked) {
+      payload.loginAccess = true;
+      payload.additionalRoleIds = [...form.querySelectorAll('input[name="additionalRoleIds"]:checked')]
+        .map((input) => input.value);
+    } else if (id && hasLoginRoles) {
+      payload.additionalRoleIds = [...form.querySelectorAll('input[name="additionalRoleIds"]:checked')]
+        .map((input) => input.value);
+    }
+    try {
+      const result = await apiRequest(id ? `/staff/members/${encodeURIComponent(id)}` : '/staff/members', {
+        method: id ? 'PATCH' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      closeModal(document.getElementById('staffMemberModal'));
+      const invitationHandled = presentStaffInvitation(result);
+      if (!invitationHandled) showToast(id ? 'Staff profile updated.' : 'Staff member added.');
+      void loadStaffMembers().catch((error) => {
+        console.error('Staff profile saved, but the directory could not be refreshed.', error);
+        showToast('Staff saved, but the directory did not refresh. Use Refresh to reload it.');
+      });
+    } catch (error) {
+      console.error('Unable to save staff profile.', error);
+      showToast(error.message || 'Unable to save staff profile.');
+    } finally {
+      if (submitButton) {
+        submitButton.disabled = false;
+        submitButton.textContent = submitLabel;
+      }
+      form.removeAttribute('aria-busy');
+    }
+  }
+
+  async function submitStaffRole(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const id = form.elements.namedItem('id').value;
+    const role = staffModuleState.roles.find((item) => item.id === id);
+    const permissions = Array.from(document.querySelectorAll('[data-staff-permission]'), (input) => {
+      const [moduleKey, actionKey] = input.dataset.staffPermission.split(':');
+      return { moduleKey, actionKey, enabled: input.checked };
+    });
+    const payload = { permissions };
+    if (!role?.isBuiltIn) payload.name = form.elements.namedItem('name').value.trim();
+    try {
+      await apiRequest(id ? `/staff/roles/${encodeURIComponent(id)}` : '/staff/roles', {
+        method: id ? 'PATCH' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      closeModal(document.getElementById('staffRoleModal'));
+      await loadStaffRoles();
+      showToast('Role permissions saved.');
+    } catch (error) {
+      console.error('Unable to save staff role.', error);
+      showToast(error.message || 'Unable to save staff role.');
+    }
+  }
+
+  let staffSearchTimer = null;
+  document.getElementById('staffSearch').addEventListener('input', () => {
+    window.clearTimeout(staffSearchTimer);
+    staffModuleState.currentPage = 1;
+    staffSearchTimer = window.setTimeout(() => {
+      void loadStaffMembers().catch((error) => showToast(error.message || 'Unable to search staff members.'));
+    }, 250);
+  });
+  ['staffStatusFilter', 'staffRoleFilter', 'staffDepartmentFilter'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
+      staffModuleState.currentPage = 1;
+      void loadStaffMembers().catch((error) => showToast(error.message || 'Unable to filter staff members.'));
+    });
+  });
+  document.getElementById('staffAttendanceDate').addEventListener('change', () => {
+    void loadStaffAttendance().catch((error) => showToast(error.message || 'Unable to load attendance.'));
+  });
+  document.getElementById('staffSaveAttendanceButton').addEventListener('click', async () => {
+    const date = document.getElementById('staffAttendanceDate').value;
+    const items = Array.from(document.querySelectorAll('#staffAttendanceBody [data-attendance-row]'), (row) => ({
+      staffId: row.dataset.attendanceRow,
+      status: row.querySelector('[data-attendance-status]').value,
+      checkInTime: row.querySelector('[data-attendance-check-in]').value || null,
+      checkOutTime: row.querySelector('[data-attendance-check-out]').value || null,
+    }));
+    if (!items.length) {
+      showToast('There are no staff attendance records to save.');
+      return;
+    }
+    try {
+      await apiRequest('/staff/attendance', {
+        method: 'PATCH',
+        body: JSON.stringify({ date, items }),
+      });
+      await loadStaffAttendance();
+      showToast('Attendance saved.');
+    } catch (error) {
+      console.error('Unable to save staff attendance.', error);
+      showToast(error.message || 'Unable to save attendance.');
+    }
+  });
+  document.getElementById('staffLeaveStatusFilter').addEventListener('change', renderStaffLeave);
+  document.getElementById('staffMemberForm').addEventListener('submit', submitStaffMember);
+  document.querySelector('#staffMemberForm [name="loginAccess"]').addEventListener('change', (event) => {
+    const form = document.getElementById('staffMemberForm');
+    form.querySelector('[name="email"]').required = event.currentTarget.checked;
+    const selectedRoleIds = [...form.querySelectorAll('#staffAdditionalRoles input[name="additionalRoleIds"]:checked')]
+      .map((input) => input.value);
+    renderStaffAdditionalRoles(
+      form.elements.namedItem('roleId').value,
+      selectedRoleIds,
+      form.dataset.hasLoginRoles === 'true',
+    );
+  });
+  document.querySelector('#staffMemberForm [name="roleId"]').addEventListener('change', (event) => {
+    const roleSelect = event.currentTarget;
+    const form = document.getElementById('staffMemberForm');
+    const selectedRoleIds = [...form.querySelectorAll('#staffAdditionalRoles input[name="additionalRoleIds"]:checked')]
+      .map((input) => input.value);
+    if (roleSelect.dataset.previousRoleId) selectedRoleIds.push(roleSelect.dataset.previousRoleId);
+    renderStaffAdditionalRoles(
+      roleSelect.value,
+      [...new Set(selectedRoleIds)],
+      form.dataset.hasLoginRoles === 'true',
+    );
+    roleSelect.dataset.previousRoleId = roleSelect.value;
+  });
+  document.querySelector('#staffMemberForm .staff-fields-toggle').addEventListener('click', (event) => {
+    const button = event.currentTarget;
+    const expanded = button.getAttribute('aria-expanded') !== 'true';
+    button.setAttribute('aria-expanded', String(expanded));
+    document.getElementById('staffAdvancedFields').classList.toggle('hidden', !expanded);
+    button.innerHTML = expanded
+      ? 'Show fewer fields <span aria-hidden="true">⌃</span>'
+      : 'Show more fields <span aria-hidden="true">⌄</span>';
+  });
+  const staffSignatureCanvas = document.getElementById('staffSignatureCanvas');
+  const staffSignatureContext = staffSignatureCanvas.getContext('2d');
+  let drawingStaffSignature = false;
+  if (staffSignatureContext) {
+    staffSignatureContext.strokeStyle = '#17324d';
+    staffSignatureContext.lineWidth = 2.4;
+    staffSignatureContext.lineCap = 'round';
+    staffSignatureContext.lineJoin = 'round';
+    staffSignatureCanvas.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      drawingStaffSignature = true;
+      staffSignatureCanvas.setPointerCapture(event.pointerId);
+      const bounds = staffSignatureCanvas.getBoundingClientRect();
+      staffSignatureContext.beginPath();
+      staffSignatureContext.moveTo(
+        (event.clientX - bounds.left) * staffSignatureCanvas.width / bounds.width,
+        (event.clientY - bounds.top) * staffSignatureCanvas.height / bounds.height,
+      );
+    });
+    staffSignatureCanvas.addEventListener('pointermove', (event) => {
+      if (!drawingStaffSignature) return;
+      const bounds = staffSignatureCanvas.getBoundingClientRect();
+      staffSignatureContext.lineTo(
+        (event.clientX - bounds.left) * staffSignatureCanvas.width / bounds.width,
+        (event.clientY - bounds.top) * staffSignatureCanvas.height / bounds.height,
+      );
+      staffSignatureContext.stroke();
+    });
+    const finishStaffSignature = () => {
+      if (!drawingStaffSignature) return;
+      drawingStaffSignature = false;
+      const preview = document.getElementById('staffSignaturePreview');
+      preview.classList.add('hidden');
+      const form = document.getElementById('staffMemberForm');
+      form.elements.namedItem('signatureDataUrl').value = staffSignatureCanvas.toDataURL('image/png');
+      form.elements.namedItem('signatureChanged').value = 'true';
+    };
+    staffSignatureCanvas.addEventListener('pointerup', finishStaffSignature);
+    staffSignatureCanvas.addEventListener('pointercancel', finishStaffSignature);
+  }
+  document.getElementById('staffSignatureFile').addEventListener('change', (event) => {
+    const file = event.currentTarget.files[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 1024 * 1024) {
+      event.currentTarget.value = '';
+      showToast('Choose a PNG, JPEG or WebP signature image no larger than 1 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (typeof reader.result === 'string') setStaffSignature(reader.result);
+    });
+    reader.addEventListener('error', () => showToast('Unable to read the selected signature image.'));
+    reader.readAsDataURL(file);
+  });
+  document.getElementById('staffSignatureClear').addEventListener('click', () => {
+    document.getElementById('staffSignatureFile').value = '';
+    setStaffSignature('');
+  });
+  document.getElementById('staffRoleForm').addEventListener('submit', submitStaffRole);
+  document.getElementById('financeMonth').addEventListener('change', () => {
+    financeModuleState.overview = null;
+    financeModuleState.pages = { ledger: 1, expenses: 1, 'office-expenses': 1 };
+    if (isApiConnected()) void loadFinancePanel().catch((error) => showToast(error.message || 'Unable to change Finance month.'));
+  });
+  document.getElementById('financeLedgerType').addEventListener('change', () => {
+    financeModuleState.pages.ledger = 1;
+    if (financeModuleState.tab === 'ledger') void loadFinancePanel('ledger').catch((error) => showToast(error.message || 'Unable to filter ledger entries.'));
+  });
+  ['financeLedgerStatus', 'financeLedgerAccount'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
+      financeModuleState.pages.ledger = 1;
+      if (financeModuleState.tab === 'ledger') void loadFinancePanel('ledger').catch((error) => showToast(error.message || 'Unable to filter ledger entries.'));
+    });
+  });
+  document.getElementById('financeExpenseAccount').addEventListener('change', () => {
+    financeModuleState.pages.expenses = 1;
+    if (financeModuleState.tab === 'expenses') void loadFinancePanel('expenses').catch((error) => showToast(error.message || 'Unable to filter expenses.'));
+  });
+  document.getElementById('financeEntryType').addEventListener('change', (event) => {
+    if (financeEntryMode !== 'entry') return;
+    const categories = event.currentTarget.value === 'INCOME'
+      ? [['CONSULTATION','Consultation'],['PHARMACY_SALE','Pharmacy sale'],['OTHER_INCOME','Other income']]
+      : [['OFFICE_EXPENSE','Office expense'],['RENT','Rent'],['UTILITIES','Utilities'],['SUPPLIES','Supplies'],['EQUIPMENT','Equipment'],['OTHER_EXPENSE','Other expense']];
+    document.getElementById('financeEntryCategory').innerHTML = categories.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+  });
+  document.getElementById('financeEntryForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = Object.fromEntries(new FormData(form).entries());
+    const entryType = financeEntryMode === 'entry' ? fields.entryType : 'EXPENSE';
+    const payload = {
+      entryType,
+      category: fields.category,
+      accountId: fields.accountId,
+      amount: Number(fields.amount),
+      entryDate: fields.entryDate,
+      description: String(fields.description || '').trim(),
+      reference: String(fields.reference || '').trim() || undefined,
+    };
+    try {
+      await apiRequest(entryType === 'EXPENSE' ? '/finance/expenses' : '/finance/ledger', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      closeModal(document.getElementById('financeEntryModal'));
+      await loadFinancePanel();
+      showToast(entryType === 'EXPENSE' ? 'Expense saved as pending.' : 'Ledger entry saved as pending.');
+    } catch (error) {
+      console.error('Unable to save finance entry.', error);
+      showToast(error.message || 'Unable to save finance entry.');
+    }
+  });
+  document.getElementById('financeAccountForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      await apiRequest('/finance/accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: String(fields.name || '').trim(),
+          accountType: fields.accountType,
+          openingBalance: Number(fields.openingBalance || 0),
+        }),
+      });
+      closeModal(document.getElementById('financeAccountModal'));
+      financeModuleState.accounts = await apiRequest('/finance/accounts');
+      renderFinanceAccountOptions();
+      renderFinanceAccounts();
+      if (financeModuleState.tab === 'overview') await loadFinancePanel('overview');
+      showToast('Finance account created.');
+    } catch (error) {
+      console.error('Unable to save finance account.', error);
+      showToast(error.message || 'Unable to save finance account.');
+    }
+  });
+  document.getElementById('payrollPaymentForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      await apiRequest(`/finance/payroll/${encodeURIComponent(activePayrollPaymentId)}/pay`, {
+        method: 'POST',
+        body: JSON.stringify({ accountId: fields.accountId }),
+      });
+      closeModal(document.getElementById('payrollPaymentModal'));
+      financeModuleState.accounts = await apiRequest('/finance/accounts');
+      renderFinanceAccountOptions();
+      renderFinanceAccounts();
+      await loadFinancePanel('overview');
+      if (financeModuleState.tab !== 'overview') await loadFinancePanel(financeModuleState.tab);
+      showToast('Salary paid and recorded as one confirmed expense.');
+    } catch (error) {
+      console.error('Unable to pay payroll.', error);
+      showToast(error.message || 'Unable to pay payroll.');
+    }
+  });
+  document.getElementById('staffLeaveForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      await apiRequest('/staff/leave', {
+        method: 'POST',
+        body: JSON.stringify({
+          leaveType: fields.leaveType,
+          startDate: fields.startDate,
+          endDate: fields.endDate,
+          reason: fields.reason,
+        }),
+      });
+      closeModal(document.getElementById('staffLeaveModal'));
+      await loadStaffLeave();
+      showToast('Leave request submitted.');
+    } catch (error) {
+      console.error('Unable to submit leave request.', error);
+      showToast(error.message || 'Unable to submit leave request.');
+    }
+  });
+
   function normalizeApiPatient(item) {
     const nameParts = String(item.fullName || '').trim().split(/\s+/);
     return {
@@ -773,6 +1912,7 @@
       lastName: nameParts.join(' '),
       phone: item.mobile || '',
       dob: item.dateOfBirth ? String(item.dateOfBirth).slice(0, 10) : '',
+      ageAtRegistration: item.ageAtRegistration ?? '',
       gender: item.gender ? String(item.gender).replace(/_/g, ' ').toLowerCase().replace(/^./, (char) => char.toUpperCase()) : 'Unspecified',
       email: item.email || '',
       bloodGroup: item.bloodGroup || '',
@@ -800,6 +1940,7 @@
       medicalHistory: item.medicalHistory || '',
       surgicalHistory: item.surgicalHistory || '',
       familyHistory: item.familyHistory || '',
+      personalHistory: item.personalHistoryText || '',
       currentMedications: item.currentMedications || '',
       status: item.status === 'INACTIVE' ? 'Inactive' : 'Active',
       createdAt: item.createdAt || new Date().toISOString(),
@@ -814,6 +1955,7 @@
       name: payload.fullName || '',
       phone: payload.mobile || '',
       dob: payload.dateOfBirth ? String(payload.dateOfBirth).slice(0, 10) : '',
+      ageAtRegistration: payload.ageAtRegistration ?? '',
       gender: payload.gender ? String(payload.gender).replace(/_/g, ' ').toLowerCase().replace(/^./, (char) => char.toUpperCase()) : '',
       email: payload.email || '',
       bloodGroup: payload.bloodGroup || '',
@@ -838,6 +1980,7 @@
       medicalHistory: payload.medicalHistory || '',
       surgicalHistory: payload.surgicalHistory || '',
       familyHistory: payload.familyHistory || '',
+      personalHistory: payload.personalHistoryText || '',
       currentMedications: payload.currentMedications || '',
       createdAt: item.createdAt || new Date().toISOString(),
       updatedAt: item.updatedAt || item.createdAt || new Date().toISOString(),
@@ -1089,12 +2232,18 @@
       throw new Error(`The clinic API returned an invalid list for ${path}.`);
     }
     const items = [...firstPage.items];
-    for (let page = 2; page <= Number(firstPage.totalPages || 1); page += 1) {
-      const result = await apiRequest(`${path}${separator}page=${page}&limit=100`);
-      if (!Array.isArray(result.items)) {
-        throw new Error(`The clinic API returned an invalid page for ${path}.`);
+    const totalPages = Math.max(1, Number(firstPage.totalPages) || 1);
+    for (let page = 2; page <= totalPages; page += 4) {
+      const pageNumbers = Array.from({ length: Math.min(4, totalPages - page + 1) }, (_, index) => page + index);
+      const results = await Promise.all(pageNumbers.map((pageNumber) =>
+        apiRequest(`${path}${separator}page=${pageNumber}&limit=100`)
+      ));
+      for (const result of results) {
+        if (!Array.isArray(result.items)) {
+          throw new Error(`The clinic API returned an invalid page for ${path}.`);
+        }
+        items.push(...result.items);
       }
-      items.push(...result.items);
     }
     return items;
   }
@@ -1102,18 +2251,39 @@
   async function hydrateFromApi() {
     const token = getStoredApiToken();
     if (!token) return false;
+    liveDataLoaded = false;
 
     try {
+      const permissionResult = await apiRequest('/staff/permissions/me');
+      if (!Array.isArray(permissionResult.permissions)) {
+        throw new Error('The clinic API returned an invalid permission profile.');
+      }
+      staffModuleState.permissions = permissionResult.permissions;
+      staffModuleState.permissionsLoaded = true;
+      financeModuleState.permissions = permissionResult.permissions;
+      financeModuleState.permissionsLoaded = true;
+      applyRoleNavigationVisibility();
+      const hasStaffPermission = (moduleKey, actionKey = 'view') => staffModuleState.permissions.some((permission) =>
+        permission.moduleKey === moduleKey
+        && permission.enabled
+        && (permission.actionKey === actionKey || (actionKey !== 'manage' && permission.actionKey === 'manage'))
+      );
       const draftRequest = canManagePatientData() ? apiRequest('/patients/drafts') : Promise.resolve([]);
-      const currentRole = getStoredApiUser()?.role;
-      const canReadAppointments = currentRole !== 'PHARMACIST';
+      const canReadPatients = hasStaffPermission('patient_management');
+      const canReadMedicines = hasStaffPermission('medicine_stock');
+      const canReadAppointments = hasStaffPermission('front_desk');
+      const canReadQueue = hasStaffPermission('queue_management');
+      const canReadInvoices = hasStaffPermission('billing');
+      const patientsRequest = canReadPatients ? apiListAll('/patients') : Promise.resolve([]);
+      const clinicFormOptionsRequest = canReadPatients ? apiRequest('/clinic/form-options') : Promise.resolve(null);
+      const medicinesRequest = canReadMedicines ? apiListAll('/medicines?active=true') : Promise.resolve([]);
       const appointmentsRequest = canReadAppointments ? apiListAll('/appointments') : Promise.resolve([]);
-      const queueRequest = canReadAppointments ? apiRequest('/appointments/queue') : Promise.resolve([]);
-      const settingsRequest = currentRole === 'PHARMACIST'
-        ? Promise.resolve({})
-        : apiRequest('/clinic/settings');
-      const inventoryReaderRoles = ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'RECEPTIONIST', 'DOCTOR', 'NURSE', 'PHARMACIST', 'ACCOUNTANT'];
-      const canReadConsumables = inventoryReaderRoles.includes(getStoredApiUser()?.role);
+      const queueRequest = canReadQueue ? apiRequest('/appointments/queue') : Promise.resolve([]);
+      const invoicesRequest = canReadInvoices ? apiListAll('/billing/invoices') : Promise.resolve([]);
+      const settingsRequest = canManageClinicSettings()
+        ? apiRequest('/clinic/settings')
+        : Promise.resolve({});
+      const canReadConsumables = hasStaffPermission('medicine_stock');
       const consumablesRequest = canReadConsumables
         ? Promise.all([apiListAll('/consumables?active=true'), apiRequest('/consumables/categories')])
         : Promise.resolve([[], []]);
@@ -1129,20 +2299,29 @@
             apiRequest('/pharmacy/orders'),
           ])
         : Promise.resolve([[], [], []]);
-      const [patientsResult, medicinesResult, appointmentsResult, queueResult, invoicesResult, settingsResult, draftsResult, consumableResults, clinicServicesResult, dashboardStatsResult, procurementResults] = await Promise.all([
-        apiListAll('/patients'),
-        apiListAll('/medicines?active=true'),
+      const [patientsResult, clinicFormOptionsResult, medicinesResult, appointmentsResult, queueResult, invoicesResult, settingsResult, draftsResult, consumableResults, clinicServicesResult, dashboardStatsResult, procurementResults] = await Promise.all([
+        patientsRequest,
+        clinicFormOptionsRequest,
+        medicinesRequest,
         appointmentsRequest,
         queueRequest,
-        apiListAll('/billing/invoices'),
+        invoicesRequest,
         settingsRequest,
         draftRequest,
         consumablesRequest,
         clinicServicesRequest,
-        apiRequest(`/patients/dashboard-stats?date=${encodeURIComponent(dateKey(today))}`),
+        canReadPatients
+          ? apiRequest(`/patients/dashboard-stats?date=${encodeURIComponent(dateKey(today))}`)
+          : Promise.resolve(null),
         procurementResultsRequest,
       ]);
 
+      if (clinicFormOptionsResult !== null) {
+        applyClinicFormOptions(clinicFormOptionsResult);
+      } else {
+        clinicFormOptionsLoaded = false;
+        clinicFormOptionsDirty = false;
+      }
       const nextPatients = patientsResult.map(normalizeApiPatient);
       patientDashboardStats = dashboardStatsResult;
       const nextMedicines = medicinesResult.map(normalizeApiMedicine);
@@ -1179,6 +2358,7 @@
           registration: settingsResult.registrationNumber || '',
           taxId: settingsResult.taxId || '',
           currency: settingsResult.currency || 'INR',
+          timezone: settingsResult.timezone || 'Asia/Kolkata',
           invoiceFooter: settingsResult.invoiceFooter || '',
           vitalReferenceRanges: Array.isArray(settingsResult.vitalReferenceRanges)
             ? settingsResult.vitalReferenceRanges
@@ -1186,12 +2366,16 @@
         },
       };
       patientVisitHistoryLoaded.clear();
+      liveDataLoaded = true;
       save();
+      startVisibleViewRefresh();
       return true;
     } catch (error) {
+      liveDataLoaded = false;
       patientDashboardStats = null;
       console.warn('Failed to load live clinic data.', error);
       showToast(error.message || 'Unable to load records from the clinic API.');
+      updateApiStatusText();
       return false;
     }
   }
@@ -1202,12 +2386,13 @@
 
   function canManagePatientData() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'RECEPTIONIST', 'NURSE'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('patient_registration', 'create')
+      || staffHasPermission('patient_registration', 'edit');
   }
 
   function canManageClinicSettings() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('settings', 'manage');
   }
 
   function patientFullNameFromFields(fields) {
@@ -1228,10 +2413,13 @@
   function apiPatientPayload(fields) {
     const genderValue = String(fields.get('gender') || 'Unspecified').toUpperCase();
     const email = String(fields.get('email') || '').trim();
+    const birthDate = String(fields.get('dob') || '');
+    const age = String(fields.get('ageAtRegistration') || '').trim();
     return {
       fullName: patientFullNameFromFields(fields),
       mobile: String(fields.get('phone') || '').trim(),
-      dateOfBirth: fields.get('dob') ? String(fields.get('dob')) : null,
+      dateOfBirth: birthDate || null,
+      ageAtRegistration: birthDate || !age ? null : Number(age),
       gender: ['FEMALE', 'MALE', 'OTHER'].includes(genderValue) ? genderValue : 'UNSPECIFIED',
       email: email || null,
       bloodGroup: String(fields.get('bloodGroup') || '').trim(),
@@ -1255,16 +2443,20 @@
       medicalHistory: String(fields.get('medicalHistory') || '').trim(),
       surgicalHistory: String(fields.get('surgicalHistory') || '').trim(),
       familyHistory: String(fields.get('familyHistory') || '').trim(),
+      personalHistoryText: String(fields.get('personalHistory') || '').trim(),
       currentMedications: String(fields.get('currentMedications') || '').trim(),
     };
   }
 
   function apiPatientDraftPayload(fields) {
     const genderValue = String(fields.get('gender') || '').toUpperCase();
+    const birthDate = String(fields.get('dob') || '');
+    const age = String(fields.get('ageAtRegistration') || '').trim();
     const values = {
       fullName: patientFullNameFromFields(fields),
       mobile: String(fields.get('phone') || '').trim(),
-      dateOfBirth: String(fields.get('dob') || ''),
+      dateOfBirth: birthDate,
+      ageAtRegistration: birthDate || !age ? '' : Number(age),
       gender: ['FEMALE', 'MALE', 'OTHER', 'UNSPECIFIED'].includes(genderValue) ? genderValue : '',
       email: String(fields.get('email') || '').trim(),
       bloodGroup: String(fields.get('bloodGroup') || '').trim(),
@@ -1288,6 +2480,7 @@
       medicalHistory: String(fields.get('medicalHistory') || '').trim(),
       surgicalHistory: String(fields.get('surgicalHistory') || '').trim(),
       familyHistory: String(fields.get('familyHistory') || '').trim(),
+      personalHistoryText: String(fields.get('personalHistory') || '').trim(),
       currentMedications: String(fields.get('currentMedications') || '').trim(),
     };
     return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ''));
@@ -1320,13 +2513,208 @@
 
   async function refreshLiveData() {
     if (!isApiConnected()) return;
+    if (liveDataRefreshPromise) {
+      await liveDataRefreshPromise;
+      renderAll();
+      return;
+    }
     await hydrateFromApi();
     renderAll();
+  }
+
+  async function refreshVisibleViewData() {
+    if (
+      !isApiConnected()
+      || document.hidden
+      || document.querySelector('.modal-backdrop:not(.hidden)')
+      || document.activeElement?.matches('input, select, textarea, [contenteditable="true"]')
+    ) return;
+    if (visibleViewRefreshPromise) return visibleViewRefreshPromise;
+
+    const activeView = document.querySelector('.view.active')?.id;
+    const hasPermission = (moduleKey, actionKey = 'view') => staffModuleState.permissions.some((permission) =>
+      permission.moduleKey === moduleKey
+      && permission.enabled
+      && (permission.actionKey === actionKey || (actionKey !== 'manage' && permission.actionKey === 'manage'))
+    );
+    const requests = [];
+    visibleViewRefreshPromise = (async () => {
+      switch (activeView) {
+        case 'overview':
+        case 'reports': {
+          if (hasPermission('patient_management')) {
+            requests.push(apiListAll('/patients').then((items) => {
+              data.patients = items.map(normalizeApiPatient);
+            }));
+            requests.push(apiRequest(`/patients/dashboard-stats?date=${encodeURIComponent(dateKey(today))}`)
+              .then((stats) => {
+                patientDashboardStats = stats;
+              }));
+          }
+          if (hasPermission('front_desk')) {
+            requests.push(apiListAll('/appointments').then((items) => {
+              data.appointments = items.map(normalizeApiAppointment);
+            }));
+          }
+          if (hasPermission('queue_management')) {
+            requests.push(apiRequest('/appointments/queue').then((items) => {
+              if (!Array.isArray(items)) throw new Error('The clinic API returned an invalid appointment queue.');
+              data.queueTokens = items.map(normalizeApiQueueToken);
+            }));
+          }
+          if (hasPermission('medicine_stock')) {
+            requests.push(apiListAll('/medicines?active=true').then((items) => {
+              data.medicines = items.map(normalizeApiMedicine);
+            }));
+          }
+          if (hasPermission('billing')) {
+            requests.push(apiListAll('/billing/invoices').then((items) => {
+              data.invoices = items.map(normalizeApiInvoice);
+            }));
+          }
+          await Promise.all(requests);
+          if (activeView === 'overview') renderOverview();
+          else renderReports();
+          break;
+        }
+        case 'patients': {
+          if (!hasPermission('patient_management')) return;
+          const [patients, drafts, dashboardStats] = await Promise.all([
+            apiListAll('/patients'),
+            canManagePatientData() ? apiRequest('/patients/drafts') : Promise.resolve([]),
+            apiRequest(`/patients/dashboard-stats?date=${encodeURIComponent(dateKey(today))}`),
+          ]);
+          data.patients = patients.map(normalizeApiPatient);
+          data.patientDrafts = Array.isArray(drafts) ? drafts.map(normalizeApiPatientDraft) : [];
+          patientDashboardStats = dashboardStats;
+          renderPatients();
+          renderPatientDrafts();
+          break;
+        }
+        case 'appointments':
+          if (!hasPermission('front_desk')) return;
+          data.appointments = (await apiListAll('/appointments')).map(normalizeApiAppointment);
+          renderAppointments();
+          break;
+        case 'nurse':
+          if (!hasPermission('queue_management')) return;
+          data.queueTokens = (await apiRequest('/appointments/queue')).map(normalizeApiQueueToken);
+          renderNurseWorkspace();
+          break;
+        case 'billing':
+          if (!hasPermission('billing')) return;
+          data.invoices = (await apiListAll('/billing/invoices')).map(normalizeApiInvoice);
+          renderInvoices();
+          break;
+        case 'prescriptions':
+          await loadPrescriptionWorkspace();
+          break;
+        case 'pharmacy':
+          if (!hasPermission('medicine_stock')) return;
+          data.medicines = (await apiListAll('/medicines?active=true')).map(normalizeApiMedicine);
+          renderMedicines();
+          renderPharmacyDashboard();
+          break;
+        case 'consumables': {
+          if (!hasPermission('medicine_stock')) return;
+          const [items, categories] = await Promise.all([
+            apiListAll('/consumables?active=true'),
+            apiRequest('/consumables/categories'),
+          ]);
+          data.consumables = items.map(normalizeApiConsumable);
+          data.consumableCategories = categories.map((category) => category.name);
+          renderConsumables();
+          break;
+        }
+        case 'team':
+          await loadTeamStaff(true);
+          break;
+        case 'finance':
+          await loadFinance();
+          break;
+        case 'activity':
+          await loadActivityMonitor();
+          break;
+        case 'form-options':
+          if (!canManageClinicSettings()) return;
+          applyClinicFormOptions(await apiRequest('/clinic/form-options'));
+          renderClinicFormOptionEditor();
+          break;
+        case 'settings':
+          if (!canManageClinicSettings()) return;
+          {
+            const settings = await apiRequest('/clinic/settings');
+            data.settings = {
+              ...initialData().settings,
+              clinicName: settings.name || 'CSK Clinic',
+              phone: settings.phone || '',
+              email: settings.email || '',
+              address: settings.address || '',
+              practitioner: settings.practitionerName || '',
+              registration: settings.registrationNumber || '',
+              taxId: settings.taxId || '',
+              currency: settings.currency || 'INR',
+              timezone: settings.timezone || 'Asia/Kolkata',
+              invoiceFooter: settings.invoiceFooter || '',
+              vitalReferenceRanges: Array.isArray(settings.vitalReferenceRanges) ? settings.vitalReferenceRanges : [],
+            };
+            renderSettings();
+          }
+          break;
+        case 'doctor':
+          await refreshDoctorWorkspaceFromApi();
+          break;
+        case 'doctor-dashboard':
+          await refreshDoctorDashboard();
+          break;
+        default:
+          return;
+      }
+    })()
+      .catch((error) => {
+        console.error(`Automatic refresh failed for the ${activeView || 'visible'} view.`, error);
+      })
+      .finally(() => {
+        visibleViewRefreshPromise = null;
+      });
+    return visibleViewRefreshPromise;
+  }
+
+  function startVisibleViewRefresh() {
+    if (visibleViewRefreshTimer !== null) return;
+    visibleViewRefreshTimer = window.setInterval(() => {
+      void refreshVisibleViewData();
+    }, 30_000);
+  }
+
+  function scheduleLiveDataRefresh() {
+    if (!isApiConnected()) return;
+    if (liveDataRefreshPromise) {
+      liveDataRefreshQueued = true;
+      return;
+    }
+    liveDataRefreshPromise = (async () => {
+      do {
+        liveDataRefreshQueued = false;
+        if (await hydrateFromApi()) renderAll();
+      } while (liveDataRefreshQueued && isApiConnected());
+    })()
+      .catch((error) => {
+        console.error('Unable to refresh clinic data after an update.', error);
+        showToast(error.message || 'Unable to refresh clinic data.');
+      })
+      .finally(() => {
+        const refreshAgain = liveDataRefreshQueued && isApiConnected();
+        liveDataRefreshQueued = false;
+        liveDataRefreshPromise = null;
+        if (refreshAgain) scheduleLiveDataRefresh();
+      });
   }
 
   function setDoctorRealtimeStatus(status) {
     doctorRealtimeConnected = status === 'connected';
     const label = document.getElementById('doctorRealtimeStatus');
+    const dashboardLabel = document.getElementById('doctorDashboardRealtimeStatus');
     if (label) {
       label.textContent = doctorRealtimeConnected
         ? 'Live updates'
@@ -1335,6 +2723,15 @@
           : status === 'disconnected'
             ? 'Reconnecting · Auto-refresh enabled'
             : 'Connecting to live updates…';
+    }
+    if (dashboardLabel) {
+      dashboardLabel.textContent = doctorRealtimeConnected
+        ? 'Live updates'
+        : status === 'unavailable'
+            ? 'Auto-refresh · Realtime not configured'
+            : status === 'disconnected'
+              ? 'Reconnecting · Auto-refresh enabled'
+              : 'Connecting to live updates…';
     }
     if (doctorRealtimeConnected) {
       if (doctorQueuePollingTimer !== null) window.clearInterval(doctorQueuePollingTimer);
@@ -1590,7 +2987,7 @@
     const maxHourly = Math.max(1, ...hourly.map((item) => Number(item.count || 0)));
     document.getElementById('doctorHourlyArrivals').innerHTML = doctorDashboardBarMarkup(
       hourly,
-      (item) => String(item.hour).padStart(2, '0'),
+      (item) => `${String(item.hour).padStart(2, '0')}:00`,
       (item) => item.count,
       maxHourly,
     );
@@ -1619,7 +3016,6 @@
     trends.forEach(([elementId, stats, labelFor]) => {
       const target = document.getElementById(elementId);
       const items = Array.isArray(stats) ? stats : [];
-      if (target) target.style.setProperty('--doctor-trend-count', String(items.length || 1));
       if (target) target.innerHTML = doctorDashboardTrendMarkup(items, labelFor);
     });
 
@@ -1668,16 +3064,21 @@
 
   async function loadAppointmentDoctors() {
     const doctorSelect = document.getElementById('appointmentDoctorApi');
+    doctorSelect.disabled = false;
     doctorSelect.innerHTML = '<option value="">Loading doctors...</option>';
     try {
       const doctors = await apiRequest('/appointments/doctors');
       doctorSelect.innerHTML = '<option value="">Select doctor</option>' + doctors
         .map((doctor) => `<option value="${escapeHtml(doctor.id)}">${escapeHtml(doctor.email)}</option>`)
         .join('');
-      if (!doctors.length) doctorSelect.innerHTML = '<option value="">No active doctors configured</option>';
+      if (!doctors.length) {
+        doctorSelect.innerHTML = '<option value="" selected>Dr. C. Selvakumar · MBBS, M.D.</option>';
+        doctorSelect.disabled = true;
+      }
       await loadAppointmentSlots();
     } catch (error) {
       doctorSelect.innerHTML = '<option value="">Unable to load doctors</option>';
+      doctorSelect.disabled = true;
       showToast(error.message || 'Unable to load clinic doctors.');
     }
   }
@@ -1720,48 +3121,560 @@
     const connect = document.getElementById('apiConnectButton');
     const disconnect = document.getElementById('apiDisconnectButton');
     const hasToken = !!getStoredApiToken();
+    const dataReady = liveDataLoaded;
+    const connectedLabel = 'Connected to clinic API';
+    const disconnectedLabel = 'Not connected to clinic API';
+    const user = getStoredApiUser();
+    const profileName = user?.name
+      || user?.fullName
+      || [user?.firstName, user?.lastName].filter(Boolean).join(' ')
+      || (user?.email ? user.email.split('@')[0].replace(/[._-]+/g, ' ') : 'Clinic Admin');
+    const profileRole = user?.role
+      ? user.role.replace(/_/g, ' ').toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+      : 'Clinic staff';
+    const profileInitials = initials(profileName);
+    ['headerUserName', 'headerProfileName', 'sidebarUserName'].forEach((id) => {
+      const element = document.getElementById(id);
+      if (element) element.textContent = profileName;
+    });
+    ['headerUserRole', 'headerProfileRole'].forEach((id) => {
+      const element = document.getElementById(id);
+      if (element) element.textContent = profileRole;
+    });
+    const avatar = document.getElementById('headerUserInitials');
+    if (avatar) avatar.textContent = profileInitials;
+    const sidebarRole = document.getElementById('sidebarUserRole');
+    if (sidebarRole) sidebarRole.textContent = user?.role ? profileRole : 'Administrator';
+    document.getElementById('headerSignOut')?.classList.toggle('hidden', !hasToken);
+    document.getElementById('headerApiSignIn')?.classList.toggle('hidden', hasToken);
     const doctorLabel = document.getElementById('doctorApiConnectionLabel');
     const doctorConnect = document.getElementById('doctorApiConnectButton');
     const doctorDisconnect = document.getElementById('doctorApiDisconnectButton');
     if (label && connect && disconnect) {
-      label.textContent = hasToken ? 'Connected to live clinic API' : 'Local demo mode';
+      label.textContent = clinicConnectionState.api === 'checking'
+        ? 'Checking clinic API'
+        : clinicConnectionState.api === 'disconnected'
+          ? 'Clinic API disconnected'
+          : clinicConnectionState.database === 'disconnected'
+            ? 'Clinic database unavailable'
+            : dataReady
+              ? connectedLabel
+              : hasToken
+                ? 'Signed in; clinic data unavailable'
+                : disconnectedLabel;
       connect.classList.toggle('hidden', hasToken);
       disconnect.classList.toggle('hidden', !hasToken);
     }
-    if (doctorLabel) doctorLabel.textContent = hasToken ? 'Connected to clinic API' : 'Demo mode · data stays in this browser';
+    if (doctorLabel) doctorLabel.textContent = dataReady ? connectedLabel : hasToken ? 'Signed in; clinic data unavailable' : disconnectedLabel;
     doctorConnect?.classList.toggle('hidden', hasToken);
     doctorDisconnect?.classList.toggle('hidden', !hasToken);
     if (!label || !connect || !disconnect) return;
-    document.getElementById('dashboardStorageCaption').textContent = hasToken
+    document.getElementById('dashboardStorageCaption').textContent = dataReady
       ? 'Clinic records are loaded from the connected clinic API.'
-      : 'Clinic records are stored in this browser on this device. This demo is not connected to the clinic API.';
-    document.getElementById('reportsSourceCaption').textContent = hasToken
+      : 'Clinic records are not connected to the clinic API. Sign in to load live clinic data.';
+    document.getElementById('reportsSourceCaption').textContent = dataReady
       ? 'Detailed analysis based on records from the connected clinic API.'
       : 'Detailed analysis based on clinic records stored in this browser.';
   }
 
+  function updateDashboardGreeting() {
+    const hour = new Date().getHours();
+    const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    const user = getStoredApiUser();
+    const name = user?.name
+      || user?.fullName
+      || [user?.firstName, user?.lastName].filter(Boolean).join(' ')
+      || (user?.email ? user.email.split('@')[0].replace(/[._-]+/g, ' ') : 'Admin');
+    const heading = document.getElementById('dashboardGreeting');
+    if (heading) heading.textContent = `${greeting}, ${name}`;
+  }
+
   async function connectToApi() {
-    const email = window.prompt('Clinic staff email', window.CSK_CLINIC_DEMO_EMAIL || 'admin@cskclinic.local') || '';
-    const password = window.prompt('Clinic staff password', '') || '';
-    if (!email || !password) {
-      showToast('Email and password are required to connect.');
+    try {
+      const setup = await apiRequest('/auth/setup/status', { method: 'POST' }, false);
+      if (setup.setupRequired) {
+        if (document.getElementById('cskSetupModal')) return;
+        const modal = document.createElement('div');
+        modal.id = 'cskSetupModal';
+        modal.className = 'modal-backdrop';
+        modal.innerHTML = `
+          <div class="modal csk-login-modal" role="dialog" aria-modal="true" aria-labelledby="cskSetupTitle">
+            <div class="modal-header">
+              <div><p class="eyebrow">FIRST-TIME CLINIC SETUP</p><h2 id="cskSetupTitle">Create the clinic owner account</h2></div>
+            </div>
+            <form id="cskSetupForm" class="form-grid">
+              <label>Clinic name <span>*</span><input name="clinicName" autocomplete="organization" required maxlength="160" /></label>
+              <label>Registration number<input name="clinicRegistrationNumber" maxlength="160" /></label>
+              <label>Owner full name <span>*</span><input name="ownerName" autocomplete="name" required maxlength="120" /></label>
+              <label>Owner email <span>*</span><input name="email" type="email" autocomplete="email" required maxlength="120" /></label>
+              <label>Owner mobile <span>*</span><input name="mobile" type="tel" autocomplete="tel" required pattern="\\+?[1-9][0-9]{6,14}" /></label>
+              <label>Username<input name="username" autocomplete="username" maxlength="80" /></label>
+              <label>Clinic address<textarea name="address" maxlength="500"></textarea></label>
+              <label>Time zone<input name="timeZone" value="Asia/Kolkata" maxlength="80" /></label>
+              <label>Password <span>*</span><input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" /></label>
+              <label>Confirm password <span>*</span><input name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128" /></label>
+              <p id="cskSetupError" class="csk-login-error hidden" role="alert"></p>
+              <div class="form-actions form-full"><button type="submit" class="button button-primary button-wide">Create owner account</button></div>
+            </form>
+          </div>`;
+        document.body.appendChild(modal);
+        document.getElementById('cskSetupForm').addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const payload = Object.fromEntries(new FormData(form).entries());
+          const errorElement = document.getElementById('cskSetupError');
+          errorElement.classList.add('hidden');
+          try {
+            await apiRequest('/auth/setup', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            }, false);
+            modal.remove();
+            showToast('Clinic setup complete. Sign in with the owner account.');
+          } catch (error) {
+            errorElement.textContent = error instanceof Error ? error.message : 'Unable to complete clinic setup.';
+            errorElement.classList.remove('hidden');
+          }
+        });
+        return;
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to check clinic setup status.');
+      return;
+    }
+    if (document.getElementById('cskApiLoginModal')) return;
+    const modal = document.createElement('div');
+    modal.id = 'cskApiLoginModal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal csk-login-modal" role="dialog" aria-modal="true" aria-labelledby="cskLoginTitle">
+        <div class="modal-header">
+          <div><p class="eyebrow">SECURE CLINIC ACCESS</p><h2 id="cskLoginTitle">Welcome to CSK Clinic</h2></div>
+          <button class="modal-close" type="button" id="cskLoginClose" aria-label="Close">×</button>
+        </div>
+        <form id="cskLoginForm" class="form-grid">
+          <p class="form-full field-help">Use the clinic staff account created by your administrator. New staff should open their invitation link first.</p>
+          <label class="form-full">Email, mobile number or employee ID <span>*</span>
+            <input name="identifier" autocomplete="username" required placeholder="Email, mobile number or EMP-00001" />
+          </label>
+          <label class="form-full">Password <span>*</span>
+            <div class="csk-password-field"><input name="password" type="password" autocomplete="current-password" required minlength="12" /><button type="button" id="cskPasswordToggle">Show</button></div>
+          </label>
+          <label class="form-full ${isAdminDoctorPortalMode() ? '' : 'hidden'}">Admin + Doctor security code <span>*</span>
+            <input name="accessCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" ${isAdminDoctorPortalMode() ? 'required' : ''} />
+          </label>
+          <p class="form-full csk-login-session-help">Your sign-in stays active while this tab is open.</p>
+          <div class="form-full csk-login-options"><button type="button" id="cskForgotPassword">Forgot password?</button></div>
+          <p id="cskLoginError" class="csk-login-error hidden" role="alert"></p>
+          <div class="form-actions"><button type="submit" class="button button-primary button-wide">Sign in securely</button></div>
+        </form>
+      </div>`;
+    document.body.appendChild(modal);
+    const close = () => modal.remove();
+    document.getElementById('cskLoginClose').addEventListener('click', close);
+    modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
+    document.getElementById('cskPasswordToggle').addEventListener('click', (event) => {
+      const input = modal.querySelector('[name="password"]');
+      const visible = input.type === 'text';
+      input.type = visible ? 'password' : 'text';
+      event.currentTarget.textContent = visible ? 'Show' : 'Hide';
+    });
+    document.getElementById('cskForgotPassword').addEventListener('click', () => {
+      showToast('Ask your Clinic Administrator to issue a one-time password reset invitation.');
+    });
+    document.getElementById('cskLoginForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const data = new FormData(form);
+      const identifier = String(data.get('identifier') || '').trim();
+      const password = String(data.get('password') || '');
+      const accessCode = String(data.get('accessCode') || '').trim();
+      const errorElement = document.getElementById('cskLoginError');
+      errorElement.classList.add('hidden');
+      if (!identifier || !password) return;
+      try {
+        const result = await apiRequest('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            identifier,
+            password,
+            ...(isAdminDoctorPortalMode() ? { accessCode } : {}),
+          }),
+        }, false);
+        storeApiSession(result.accessToken, result.user || null);
+        clinicConnectionState.api = 'connected';
+        clinicConnectionState.authentication = 'authenticated';
+        updateApiStatusText();
+        showToast('Connected to the clinic API.');
+        if (!await hydrateFromApi()) {
+          clearApiSession();
+          return;
+        }
+        close();
+        hideLoginGate();
+        renderAll();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        errorElement.textContent = /failed to fetch|network error|load failed/i.test(message)
+          ? 'Cannot reach the clinic API. Check that the live clinic service is running, then try again.'
+          : message === 'Invalid email or password.'
+            ? 'The account details are incorrect. Check your email, mobile number or employee ID and password.'
+            : message || 'Unable to sign in. Check your account details and try again.';
+        errorElement.classList.remove('hidden');
+      }
+    });
+  }
+
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function restoreApiSession() {
+    let hasTabSession = false;
+    try {
+      hasTabSession = sessionStorage.getItem(TAB_SESSION_KEY) === 'active';
+    } catch (error) {
+      console.warn('Unable to read the tab-bound clinic session.', error);
+    }
+    if (!hasTabSession) {
+      try {
+        await fetch(`${API_BASE_URL}/auth/logout`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+      } catch (error) {
+        console.warn('Unable to clear a previous clinic session.', error);
+      }
+      clearApiSession();
+      return false;
+    }
+    const response = await fetchWithTimeout(`${API_BASE_URL}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+    }, 8000);
+    if (response.status === 401 || response.status === 403) {
+      clearApiSession();
+      clinicConnectionState.authentication = 'unauthenticated';
+      return false;
+    }
+    if (!response.ok) {
+      throw new Error(`Session restore failed (${response.status}).`);
+    }
+    const result = await response.json();
+    if (!result?.accessToken) throw new Error('Session restore returned no access token.');
+    storeApiSession(result.accessToken, result.user || null);
+    const sessionResponse = await fetchWithTimeout(`${API_BASE_URL}/auth/session`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${result.accessToken}` },
+    }, 8000);
+    if (!sessionResponse.ok) {
+      clearApiSession();
+      clinicConnectionState.authentication = 'session-expired';
+      return false;
+    }
+    const sessionResult = await sessionResponse.json();
+    if (!sessionResult?.authenticated || !sessionResult?.user) {
+      clearApiSession();
+      clinicConnectionState.authentication = 'session-expired';
+      return false;
+    }
+    storeApiSession(result.accessToken, sessionResult.user);
+    clinicConnectionState.authentication = 'authenticated';
+    return true;
+  }
+
+  function showLoginGate() {
+    updateLoginGateWorkspace();
+    document.getElementById('cskLoginGate')?.classList.remove('hidden');
+    document.documentElement.classList.add('csk-login-pending');
+  }
+
+  function hideLoginGate() {
+    document.getElementById('cskLoginGate')?.classList.add('hidden');
+    document.documentElement.classList.remove('csk-login-pending');
+  }
+
+  function updateLoginGateWorkspace() {
+    const nurseOnly = WORKSPACE_MODE === 'front-office';
+    const title = document.getElementById('cskLoginGateTitle');
+    const help = document.querySelector('#cskLoginGatePrimary .csk-login-help');
+    const createButton = document.getElementById('cskLoginGateCreate');
+    const adminDoctorPortal = document.getElementById('cskAdminDoctorPortal');
+    const frontOfficePortal = document.getElementById('cskFrontOfficePortal');
+    const accessCodeField = document.getElementById('cskLoginGateAccessCodeField');
+    const accessCodeInput = accessCodeField?.querySelector('[name="accessCode"]');
+    const adminDoctorMode = isAdminDoctorPortalMode();
+    if (title) {
+      title.textContent = nurseOnly
+        ? 'Front Office + Nurse sign in'
+        : adminDoctorMode ? 'Admin + Doctor sign in' : 'Sign in to your clinic';
+    }
+    if (help) {
+      help.textContent = nurseOnly
+        ? 'Sign in with a dedicated Nurse or Receptionist staff account. Other role accounts cannot enter this workspace.'
+        : adminDoctorMode
+          ? 'Sign in with a dedicated Admin or Doctor staff account. Combined Admin + Doctor access follows your assigned roles.'
+          : 'Sign in with the staff account created by your clinic administrator. New staff need a one-time invitation to set a password.';
+    }
+    adminDoctorPortal?.classList.toggle('active', !nurseOnly);
+    frontOfficePortal?.classList.toggle('active', nurseOnly);
+    if (nurseOnly) {
+      adminDoctorPortal?.removeAttribute('aria-current');
+      frontOfficePortal?.setAttribute('aria-current', 'page');
+    } else {
+      adminDoctorPortal?.setAttribute('aria-current', 'page');
+      frontOfficePortal?.removeAttribute('aria-current');
+    }
+    accessCodeField?.classList.toggle('hidden', !adminDoctorMode);
+    if (accessCodeInput) {
+      accessCodeInput.required = adminDoctorMode;
+      if (!adminDoctorMode) accessCodeInput.value = '';
+    }
+    createButton?.classList.toggle('hidden', nurseOnly);
+  }
+
+  function notifyParentWorkspace(workspace) {
+    if (window.parent === window) return;
+    window.parent.postMessage({ type: 'CSK_PORTAL_NAVIGATION', workspace }, window.location.origin);
+  }
+
+  function updateWorkspaceRoute(workspace, section) {
+    WORKSPACE_MODE = workspace;
+    document.body.classList.toggle('workspace-admin', workspace === 'admin');
+    document.body.classList.toggle('workspace-front-office', workspace === 'front-office');
+    document.body.classList.toggle('workspace-doctor', workspace === 'doctor');
+    document.body.classList.toggle('workspace-nurse', workspace === 'nurse');
+    const destination = new URL(window.location.href);
+    destination.searchParams.set('workspace', workspace);
+    destination.hash = section;
+    window.history.replaceState(null, '', destination);
+    document.querySelector('.brand').setAttribute('href', `#${section}`);
+  }
+
+  function activateWorkspace(workspace, section, options = {}) {
+    notifyParentWorkspace(workspace);
+    updateWorkspaceRoute(workspace, section);
+    applyRoleNavigationVisibility();
+    renderAll();
+    if (workspace !== 'front-office') {
+      startDoctorQueuePolling();
+      void refreshDoctorRealtimeConfiguration();
+    }
+    bindAppointmentPatientSearch();
+    if (!options.deferView) showView(section, options);
+  }
+
+  async function openFrontOfficeLogin() {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' }, false);
+    } catch (error) {
+      console.error('Unable to sign out before opening Front Office + Nurse login.', error);
+      showToast(error.message || 'Unable to securely open Front Office + Nurse login.');
       return;
     }
 
-    try {
-      const result = await apiRequest('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      }, false);
-      storeApiSession(result.accessToken, result.user || null);
-      showToast('Connected to the live clinic API.');
-      await hydrateFromApi();
-      renderAll();
-      updateApiStatusText();
-    } catch (error) {
-      console.error(error);
-      showToast(error.message || 'Unable to connect to the clinic API.');
+    updateWorkspaceRoute('front-office', 'patients');
+    document.getElementById('cskLoginGateForm')?.reset();
+    document.getElementById('cskLoginGatePrimary')?.classList.remove('hidden');
+    document.getElementById('cskLoginGateInfo')?.classList.add('hidden');
+    document.getElementById('cskLoginGateError')?.classList.add('hidden');
+    clearApiSession();
+  }
+
+  function redirectAfterLogin(user, options = {}) {
+    const roles = new Set([...(Array.isArray(user?.roles) ? user.roles : []), user?.role].filter(Boolean));
+    if (roles.has('CLINIC_OWNER') || roles.has('SUPER_ADMIN') || roles.has('CLINIC_ADMIN')) {
+      activateWorkspace('admin', 'overview', options);
+      return;
     }
+    if (roles.has('DOCTOR')) {
+      activateWorkspace('doctor', 'doctor', options);
+      return;
+    }
+    if (roles.has('NURSE') || roles.has('RECEPTIONIST')) {
+      activateWorkspace('nurse', 'nurse', options);
+    }
+  }
+
+  function bindLoginGate() {
+    const gate = document.getElementById('cskLoginGate');
+    if (!gate || gate.dataset.bound === 'true') return;
+    gate.dataset.bound = 'true';
+
+    const form = document.getElementById('cskLoginGateForm');
+    const errorElement = document.getElementById('cskLoginGateError');
+    const primary = document.getElementById('cskLoginGatePrimary');
+    const info = document.getElementById('cskLoginGateInfo');
+    const loginTitle = document.getElementById('cskLoginGateTitle');
+    const loginHelp = primary?.querySelector('.csk-login-help');
+    const createButton = document.getElementById('cskLoginGateCreate');
+    const regularLoginTitle = loginTitle?.textContent || 'Sign in to your clinic';
+    const regularLoginHelp = loginHelp?.textContent || '';
+    const regularCreateLabel = createButton?.textContent || 'Create new login access';
+    let authorizationMode = false;
+
+    const showInfo = (title, text) => {
+      primary?.classList.add('hidden');
+      if (info) {
+        info.classList.remove('hidden');
+        document.getElementById('cskLoginGateInfoTitle').textContent = title;
+        document.getElementById('cskLoginGateInfoText').textContent = text;
+      }
+    };
+
+    const setAuthorizationMode = (enabled) => {
+      if (enabled && WORKSPACE_MODE === 'front-office') return;
+      authorizationMode = enabled;
+      if (enabled && loginTitle) loginTitle.textContent = 'Administrator sign in';
+      if (enabled && loginHelp) {
+        loginHelp.textContent = 'Sign in with an authorized clinic administrator account. After sign-in, the protected Nurse staff form will open directly.';
+      }
+      if (!enabled) updateLoginGateWorkspace();
+      if (createButton) createButton.textContent = enabled ? 'Back to regular sign in' : regularCreateLabel;
+      createButton?.classList.toggle('hidden', WORKSPACE_MODE === 'front-office');
+      errorElement?.classList.add('hidden');
+    };
+
+    document.getElementById('cskLoginGatePasswordToggle')?.addEventListener('click', (event) => {
+      const input = form?.querySelector('[name="password"]');
+      if (!input) return;
+      const visible = input.type === 'text';
+      input.type = visible ? 'password' : 'text';
+      event.currentTarget.textContent = visible ? 'Show' : 'Hide';
+    });
+
+    document.getElementById('cskLoginGateForgot')?.addEventListener('click', () => {
+      setAuthorizationMode(false);
+      showInfo(
+        'Password reset',
+        'For secure account recovery, contact the clinic administrator. The administrator must issue a verified staff password reset invitation.',
+      );
+      const back = document.querySelector('#cskLoginGateInfo .csk-login-back');
+      if (back) back.textContent = 'Back to login';
+    });
+
+    document.getElementById('cskLoginGateRegister')?.addEventListener('click', () => {
+      setAuthorizationMode(false);
+      window.top.location.assign('/register');
+    });
+
+    createButton?.addEventListener('click', () => {
+      setAuthorizationMode(!authorizationMode);
+      if (authorizationMode) form?.querySelector('[name="identifier"]')?.focus();
+    });
+
+    document.querySelector('#cskLoginGateInfo')?.addEventListener('click', (event) => {
+      if (!event.target.closest('.csk-login-back')) return;
+      setAuthorizationMode(false);
+      info?.classList.add('hidden');
+      primary?.classList.remove('hidden');
+    });
+
+    form?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit.disabled) return;
+      const idleLabel = submit.textContent;
+      submit.disabled = true;
+      submit.setAttribute('aria-busy', 'true');
+      form.setAttribute('aria-busy', 'true');
+      submit.textContent = 'Signing in…';
+      errorElement?.classList.add('hidden');
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen().catch(() => {});
+      }
+      let sessionStored = false;
+      try {
+        const data = new FormData(form);
+        const result = await apiRequest('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            identifier: String(data.get('identifier') || '').trim(),
+            password: String(data.get('password') || ''),
+            ...(isAdminDoctorPortalMode()
+              ? { accessCode: String(data.get('accessCode') || '').trim() }
+              : {}),
+          }),
+        }, false);
+        if (!result.accessToken || !result.user) throw new Error('The login response was incomplete.');
+        const roles = new Set([...(result.user.roles || []), result.user.role].filter(Boolean));
+        if (isAdminDoctorPortalMode() && !hasAdminDoctorOnlyRoles([...roles])) {
+          try {
+            await apiRequest('/auth/logout', { method: 'POST' }, false);
+          } catch (logoutError) {
+            console.error('Unable to end a non-admin or doctor session after an Admin + Doctor sign-in attempt.', logoutError);
+          }
+          throw new Error('Only Admin or Doctor accounts can use this sign-in. Choose Front Office + Nurse for a dedicated Nurse or Receptionist account.');
+        }
+        if (WORKSPACE_MODE === 'front-office' && !hasNurseOnlyRoles([...roles])) {
+          try {
+            await apiRequest('/auth/logout', { method: 'POST' }, false);
+          } catch (logoutError) {
+            console.error('Unable to end a non-nurse session after a Front Office + Nurse sign-in attempt.', logoutError);
+          }
+          throw new Error('Only dedicated Nurse or Receptionist accounts can sign in to Front Office + Nurse.');
+        }
+        if (authorizationMode && !['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN'].some((role) => roles.has(role))) {
+          await apiRequest('/auth/logout', { method: 'POST' }, false).catch(() => {});
+          throw new Error('Administrator authorization is required to create new login access.');
+        }
+        storeApiSession(result.accessToken, result.user);
+        if (authorizationMode) {
+          sessionStored = true;
+          submit.textContent = 'Preparing Nurse form…';
+          await prepareNurseCreationAccess();
+          activateWorkspace('admin', 'team', { loadTeamStaff: false });
+          document.getElementById('staffAddNurseButton').click();
+          hideLoginGate();
+          showToast('Signed in successfully.');
+          void hydrateFromApi().then((hydrated) => {
+            if (hydrated) renderAll();
+          });
+          return;
+        } else {
+          sessionStored = true;
+          submit.textContent = 'Opening clinic…';
+          hideLoginGate();
+          if (WORKSPACE_MODE === 'front-office') activateWorkspace('front-office', 'patients', { deferView: true });
+          else redirectAfterLogin(result.user, { deferView: true });
+          showToast('Signed in successfully.');
+          void hydrateFromApi().then((hydrated) => {
+            if (hydrated) {
+              renderAll();
+              showView(getWorkspaceHome());
+              return;
+            }
+            clearApiSession();
+            sessionStored = false;
+            if (errorElement) {
+              errorElement.textContent = 'Unable to load authorized clinic data. Please sign in again.';
+              errorElement.classList.remove('hidden');
+            }
+          });
+          return;
+        }
+        hideLoginGate();
+        showToast('Signed in successfully.');
+      } catch (error) {
+        if (sessionStored) clearApiSession();
+        if (errorElement) {
+          errorElement.textContent = error instanceof Error ? error.message : 'Unable to sign in.';
+          errorElement.classList.remove('hidden');
+        }
+      } finally {
+        submit.disabled = false;
+        submit.textContent = idleLabel;
+        submit.removeAttribute('aria-busy');
+        form.removeAttribute('aria-busy');
+      }
+    });
   }
   function amountInWords(value) {
     const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
@@ -1823,22 +3736,27 @@
     return `${formatDate(datePart)} · ${formatTime(`${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`)}`;
   };
   function save() {
-    try {
-      const savedData = { ...data };
-      if (isApiConnected()) {
-        savedData.patientRecords = [];
-        savedData.patientVitals = [];
-        savedData.patientHistoryRecords = [];
-        savedData.externalMedicalRecords = [];
-        savedData.patientDrafts = [];
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedData));
-    } catch (error) {
-      console.error('Unable to save clinic records in this browser.', error);
-      showToast('Could not save. Browser storage may be full or disabled.');
-      throw error;
+    if (!liveDataLoaded || !isApiConnected()) {
+      data = cloneClinicData(lastTrustedData);
+      renderAll();
+      const message = 'Not saved: sign in and load clinic data from the API before changing clinic records.';
+      throw new Error(message);
     }
+    lastTrustedData = cloneClinicData(data);
+    return true;
   }
+
+  document.addEventListener('submit', (event) => {
+    const formId = event.target?.id;
+    const isAuthenticationForm = ['cskLoginForm', 'cskLoginGateForm', 'cskSetupForm'].includes(formId);
+    if (isAuthenticationForm || (liveDataLoaded && isApiConnected())) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const signedIn = isApiConnected();
+    showToast(signedIn
+      ? 'Not saved: clinic data could not be loaded. Refresh and reconnect before saving.'
+      : 'Not saved: sign in to the clinic API before changing clinic records.');
+  }, true);
   let toastTimer;
   function showToast(message) {
     const toast = document.getElementById('toast');
@@ -1896,15 +3814,60 @@
   function updateNotificationIndicator() {
     const alertCount = [...getClinicInventoryAlerts(), ...getClinicWorkflowReminders()]
       .reduce((total, alert) => total + alert.count, 0);
-    document.querySelector('.notification-button i').classList.toggle('hidden', alertCount === 0);
+    const unreadCount = clinicNotifications.filter((notification) => notification.status === 'UNREAD').length;
+    document.querySelector('.notification-button i').classList.toggle('hidden', alertCount + unreadCount === 0);
   }
   function renderNotificationsPanel() {
     const panel = document.getElementById('notificationsPanel');
     const alerts = [...getClinicInventoryAlerts(), ...getClinicWorkflowReminders()];
+    const workflowNotifications = clinicNotifications.filter((notification) =>
+      notification.status === 'UNREAD' || notification.status === 'READ');
     updateNotificationIndicator();
     panel.innerHTML = `<h2 class="header-popover-title">Clinic alerts</h2>${alerts.length
       ? alerts.map((alert) => `<button type="button" class="header-popover-item" data-header-popover-action="${alert.section}"><b>${escapeHtml(alert.label)}</b><small>${escapeHtml(alert.detail || `${alert.count} item${alert.count === 1 ? '' : 's'} need attention`)}</small></button>`).join('')
-      : '<p class="header-popover-empty">No inventory alerts. You’re all caught up.</p>'}`;
+      : '<p class="header-popover-empty">No inventory alerts.</p>'}${workflowNotifications.length
+      ? `<h3 class="header-popover-title">Workflow updates</h3>${workflowNotifications.map((notification) => `
+        <button type="button" class="header-popover-item" data-clinic-notification="${escapeHtml(notification.id)}" data-read="${notification.status === 'READ'}">
+          <b>${escapeHtml(notification.title)}</b><small>${escapeHtml(notification.message)}</small>
+        </button>
+      `).join('')}`
+      : clinicNotificationsError
+        ? `<p class="header-popover-empty" role="alert">${escapeHtml(clinicNotificationsError)}</p>`
+        : '<p class="header-popover-empty">No workflow updates. You’re all caught up.</p>'}`;
+  }
+  async function loadClinicNotifications() {
+    if (!isApiConnected()) return;
+    try {
+      const notifications = await apiRequest('/notifications');
+      if (!Array.isArray(notifications)) throw new Error('The clinic API returned an invalid notifications list.');
+      clinicNotifications = notifications;
+      clinicNotificationsError = '';
+    } catch (error) {
+      clinicNotificationsError = error.message || 'Workflow updates could not be loaded.';
+      console.error('Unable to load clinic workflow notifications.', error);
+    }
+    renderNotificationsPanel();
+  }
+  async function openClinicNotification(id) {
+    const notification = clinicNotifications.find((item) => item.id === id);
+    if (!notification) {
+      showToast('This workflow update is no longer available. Refresh and retry.');
+      return;
+    }
+    try {
+      await apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' });
+      clinicNotifications = clinicNotifications.map((item) => item.id === id
+        ? { ...item, status: 'READ' }
+        : item);
+      closeHeaderPopovers();
+      if (notification.resourceType === 'patient_intake_submission') {
+        await loadPatientIntakeSubmissions();
+      } else {
+        showView('appointments');
+      }
+    } catch (error) {
+      showToast(error.message || 'Unable to open this workflow update.');
+    }
   }
   function openModal(id) {
     const modal = document.getElementById(id);
@@ -1912,7 +3875,7 @@
     modal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
     const focusable = id === 'patientModal'
-      ? modal.querySelector('#patientForm [name="name"]')
+      ? modal.querySelector('#patientForm [name="firstName"]')
       : modal.querySelector('input:not([type=hidden]),select,button');
     if (focusable) focusable.focus();
   }
@@ -1942,12 +3905,49 @@
     closeModal(document.getElementById('consultationPrescriptionModal'));
   }
   function canAccessDoctorWorkspace() {
-    if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'DOCTOR'].includes(getStoredApiUser()?.role);
+    return getStoredApiToken() && getEffectiveApiRoles().some((role) =>
+      ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'DOCTOR'].includes(role)
+    ) && staffHasPermission('doctor_workspace', 'view');
   }
   function canAccessNurseWorkspace() {
-    if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'NURSE'].includes(getStoredApiUser()?.role);
+    return getStoredApiToken() && getEffectiveApiRoles().some((role) =>
+      ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'NURSE', 'RECEPTIONIST'].includes(role)
+    ) && staffHasPermission('nurse_workspace', 'view');
+  }
+  function canAccessFrontOfficeWorkspace() {
+    return getStoredApiToken() && getEffectiveApiRoles().some((role) =>
+      ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'NURSE', 'RECEPTIONIST'].includes(role)
+    ) && (staffHasPermission('front_desk', 'view') || staffHasPermission('patient_registration', 'view'));
+  }
+  function canAccessAdminWorkspace() {
+    return getStoredApiToken() && getEffectiveApiRoles().some((role) =>
+      ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN'].includes(role)
+    );
+  }
+  function activeWorkspaceId() {
+    if (WORKSPACE_MODE === 'admin') return 'admin';
+    if (WORKSPACE_MODE === 'doctor') return 'doctor';
+    if (WORKSPACE_MODE === 'nurse') return 'nurse';
+    const hostPath = window.parent !== window
+      ? window.parent.location.pathname.replace(/\/+$/, '')
+      : window.location.pathname.replace(/\/+$/, '');
+    if (hostPath === '/admin') return 'admin';
+    if (hostPath === '/doctor') return 'doctor';
+    if (hostPath === '/nurse') return 'nurse';
+    return window.location.hash === '#overview' ? 'admin' : 'front-office';
+  }
+  function updateWorkspacePortalOptions() {
+    document.getElementById('adminWorkspaceOption')?.classList.toggle('hidden', !canAccessAdminWorkspace());
+    document.getElementById('doctorWorkspaceOption')?.classList.toggle('hidden', !canAccessDoctorWorkspace());
+    document.getElementById('frontOfficeWorkspaceOption')?.classList.toggle('hidden', !canAccessFrontOfficeWorkspace());
+    const active = activeWorkspaceId();
+    document.querySelectorAll('.workspace-quick-link').forEach((link) => {
+      const selected = link.dataset.workspace === active
+        || (link.dataset.workspace === 'front-office' && active === 'nurse');
+      link.classList.toggle('active', selected);
+      if (selected) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
   }
   function setSidebarCollapsed(collapsed, persist = false) {
     document.body.classList.toggle('sidebar-collapsed', collapsed);
@@ -1959,15 +3959,6 @@
     if (persist) localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed));
   }
   setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true');
-  function setWorkspaceSwitcherOpen(open) {
-    const toggle = document.getElementById('workspaceSwitcherToggle');
-    const menu = document.getElementById('workspaceSwitcherMenu');
-    toggle.setAttribute('aria-expanded', String(open));
-    menu.classList.toggle('hidden', !open);
-  }
-  function closeWorkspaceSwitcher() {
-    setWorkspaceSwitcherOpen(false);
-  }
   function setDoctorSearchNavigationVisible(visible) {
     document.getElementById('doctorSearchNav').classList.toggle('hidden', !visible);
   }
@@ -1992,7 +3983,6 @@
     document.getElementById('workspaceAccessDenied').classList.toggle('hidden', !denied);
   }
   document.addEventListener('click', (event) => {
-    if (!event.target.closest('.workspace-switcher')) closeWorkspaceSwitcher();
     if (!event.target.closest('.header-popover-wrap')) closeHeaderPopovers();
   });
   document.addEventListener('keydown', (event) => {
@@ -2000,10 +3990,9 @@
       const openHeaderToggle = document.querySelector('[data-header-popover-toggle][aria-expanded="true"]');
       closeHeaderPopovers();
       openHeaderToggle?.focus();
-      closeWorkspaceSwitcher();
     }
   });
-  function showView(id) {
+  function showView(id, { loadTeamStaff: shouldLoadTeamStaff = true } = {}) {
     const target = document.getElementById(id);
     if (!target || !target.classList.contains('view')) return;
     setDoctorSearchNavigationVisible(false);
@@ -2012,12 +4001,12 @@
       showView('patients');
       return;
     }
-    if (WORKSPACE_MODE === 'doctor' && !['doctor', 'pharmacy', 'prescriptions'].includes(id)) {
+    if (WORKSPACE_MODE === 'doctor' && !['doctor', 'doctor-dashboard', 'pharmacy', 'prescriptions'].includes(id)) {
       showToast('This page is limited to the Doctor Workspace.');
       showView('doctor');
       return;
     }
-    if (id === 'doctor' && !canAccessDoctorWorkspace()) {
+    if (['doctor', 'doctor-dashboard'].includes(id) && !canAccessDoctorWorkspace()) {
       showToast('Your account does not have permission to access the doctor workspace.');
       if (WORKSPACE_MODE === 'doctor') setWorkspaceAccessDenied(true);
       return;
@@ -2026,14 +4015,33 @@
       showToast('Your account does not have permission to access the nurse workspace.');
       return;
     }
+    if (!canViewClinicSection(id)) {
+      showToast('Your account does not have permission to access this module.');
+      const home = getWorkspaceHome();
+      if (home && id !== home) showView(home);
+      else if (!home) setWorkspaceAccessDenied(true);
+      return;
+    }
     setDoctorSearchNavigationVisible(id === 'doctor');
-    closeWorkspaceSwitcher();
     setWorkspaceAccessDenied(false);
     document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view === target));
     document.querySelectorAll('.nav-link[data-section]').forEach((link) => link.classList.toggle('active', link.dataset.section === id));
-    document.getElementById('pageBreadcrumb').textContent = id === 'doctor' ? 'Doctor Workspace'
-      : WORKSPACE_MODE === 'doctor' && id === 'pharmacy' ? 'Medicines' : id[0].toUpperCase() + id.slice(1);
-    document.getElementById('activeWorkspaceName').textContent = WORKSPACE_MODE === 'doctor' || id === 'doctor' ? 'Doctor Workspace' : 'Front Office';
+    document.getElementById('pageBreadcrumb').textContent = id === 'overview' ? 'Dashboard'
+      : id === 'doctor' ? 'Doctor Workspace'
+      : id === 'doctor-dashboard' ? 'Doctor Dashboard'
+      : ['doctor', 'nurse'].includes(WORKSPACE_MODE) && id === 'pharmacy'
+        ? (WORKSPACE_MODE === 'nurse' ? 'Medicine availability' : 'Medicines')
+        : id[0].toUpperCase() + id.slice(1);
+    const workspaceLabels = {
+      admin: 'Admin Portal',
+      doctor: 'Doctor Portal',
+      'front-office': 'Front Office',
+      nurse: 'Nurse Workspace',
+    };
+    document.getElementById('activeWorkspaceName').textContent = workspaceLabels[activeWorkspaceId()]
+      || (WORKSPACE_MODE === 'doctor' || ['doctor', 'doctor-dashboard'].includes(id)
+        ? 'Doctor Portal'
+        : id === 'nurse' ? 'Nurse Workspace' : 'Front Office');
     document.getElementById('sidebar').classList.remove('open');
     history.replaceState(null, '', `#${id}`);
     if (id === 'doctor') {
@@ -2041,13 +4049,29 @@
       void refreshDoctorWorkspaceFromApi();
       void refreshDoctorDashboard();
     }
+    if (id === 'doctor-dashboard') {
+      void refreshDoctorDashboard();
+    }
     if (id === 'prescriptions') loadPrescriptionWorkspace();
     if (id === 'pharmacy') {
-      setPharmacyTab(WORKSPACE_MODE === 'doctor' ? 'inventory' : 'dashboard');
+      setPharmacyTab(['doctor', 'nurse'].includes(WORKSPACE_MODE) ? 'inventory' : 'dashboard');
       renderMedicines();
       renderPharmacyDashboard();
     }
     if (id === 'nurse') renderNurseWorkspace();
+    if (id === 'team' && shouldLoadTeamStaff) void loadTeamStaff();
+    if (id === 'activity') void loadActivityMonitor().catch((error) => showToast(error.message || 'Unable to load activity records.'));
+    if (id === 'finance') {
+      document.querySelectorAll('[data-finance-tab]').forEach((button) => {
+        const active = button.dataset.financeTab === financeModuleState.tab;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-selected', String(active));
+      });
+      document.querySelectorAll('[data-finance-panel]').forEach((panel) => {
+        panel.classList.toggle('hidden', panel.dataset.financePanel !== financeModuleState.tab);
+      });
+      void loadFinance();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -2068,11 +4092,27 @@
 
   function renderOverview() {
     const todayAppointments = data.appointments.filter((item) => item.date === dateKey(today) && item.status !== 'Cancelled').sort((a, b) => a.time.localeCompare(b.time));
+    const queueCountsAvailable = !isApiConnected() || getStoredApiUser()?.role !== 'PHARMACIST';
+    const todayQueue = (data.queueTokens || []).filter((item) => (item.queueDate || dateKey(today)) === dateKey(today));
+    const waitingCount = todayQueue.length
+      ? todayQueue.filter((item) => ['WAITING', 'CALLED'].includes(String(item.status).toUpperCase())).length
+      : todayAppointments.filter((item) => item.status === 'Checked in').length;
+    const inConsultationCount = todayQueue.length
+      ? todayQueue.filter((item) => String(item.status).toUpperCase() === 'IN_CONSULTATION').length
+      : todayAppointments.filter((item) => item.status === 'In progress').length;
+    const completedCount = todayQueue.length
+      ? todayQueue.filter((item) => String(item.status).toUpperCase() === 'COMPLETED').length
+      : todayAppointments.filter((item) => item.status === 'Completed').length;
     const collected = collectedOnDate(dateKey(today));
     const lowStock = data.medicines.filter((medicine) => Number(medicine.quantity) <= Number(medicine.reorder));
     updateNotificationIndicator();
     document.getElementById('totalPatients').textContent = data.patients.length.toLocaleString('en-IN');
-    document.getElementById('todayAppointments').textContent = todayAppointments.length.toLocaleString('en-IN');
+    document.getElementById('waitingPatients').textContent = queueCountsAvailable ? waitingCount.toLocaleString('en-IN') : '—';
+    document.getElementById('inConsultationPatients').textContent = queueCountsAvailable ? inConsultationCount.toLocaleString('en-IN') : '—';
+    document.getElementById('completedConsultations').textContent = queueCountsAvailable ? completedCount.toLocaleString('en-IN') : '—';
+    document.getElementById('pendingLabReports').textContent = '—';
+    document.getElementById('pendingLabReportsNote').textContent = 'Lab status is not tracked';
+    document.getElementById('todayAppointments').textContent = queueCountsAvailable ? todayAppointments.length.toLocaleString('en-IN') : '—';
     document.getElementById('todayRevenue').textContent = money(collected);
     document.getElementById('lowStockCount').textContent = lowStock.length.toLocaleString('en-IN');
     document.getElementById('navPatientCount').textContent = data.patients.length;
@@ -2093,7 +4133,11 @@
   }
 
   function patientAge(patient) {
-    if (!patient.dob) return '—';
+    if (!patient.dob) {
+      if (patient.ageAtRegistration === null || patient.ageAtRegistration === undefined || patient.ageAtRegistration === '') return '—';
+      const age = Number(patient.ageAtRegistration);
+      return Number.isInteger(age) && age >= 0 && age <= 130 ? `${age} yrs` : '—';
+    }
     const born = new Date(`${patient.dob}T00:00:00`);
     if (Number.isNaN(born.getTime())) return '—';
     let age = today.getFullYear() - born.getFullYear();
@@ -2357,6 +4401,7 @@
     const form = document.getElementById('patientForm');
     const patientName = updatePatientFullName(form);
     const birthDate = String(form.elements.namedItem('dob').value || '');
+    const ageField = form.elements.namedItem('ageAtRegistration');
     const id = String(form.elements.namedItem('id').value || '');
     const draftId = String(form.elements.namedItem('draftId').value || '');
     const patient = data.patients.find((item) => item.id === id);
@@ -2378,21 +4423,103 @@
     document.getElementById('patientPhotoCaption').textContent = photo
       ? 'Profile photo ready'
       : 'Add a clear profile photo';
+    document.querySelector('.patient-photo-upload').textContent = photo ? 'Replace photo' : 'Upload photo';
     document.getElementById('patientPhotoPreview').innerHTML = photo
       ? `<img src="${escapeHtml(photo)}" alt="${escapeHtml(patientName || 'Patient')} profile photo" />`
       : `<span>${escapeHtml(initials(patientName || 'Patient'))}</span>`;
     document.getElementById('removePatientPhoto').classList.toggle('hidden', !photo);
     const agePreview = document.getElementById('patientAgePreview');
     if (!birthDate) {
-      agePreview.textContent = 'Age calculated from date of birth';
+      if (ageField.dataset.calculatedFromDob === 'true') {
+        ageField.value = '';
+        delete ageField.dataset.calculatedFromDob;
+      }
+      ageField.readOnly = false;
+      document.getElementById('patientAgeHelp').textContent = 'Enter age when date of birth is unavailable.';
+      const enteredAge = String(ageField.value || '').trim();
+      agePreview.textContent = enteredAge ? `Age ${enteredAge} yrs · entered` : 'Enter age or date of birth';
       return;
     }
     if (birthDate > dateKey(today)) {
+      ageField.value = '';
+      ageField.readOnly = true;
+      ageField.dataset.calculatedFromDob = 'true';
+      document.getElementById('patientAgeHelp').textContent = 'Enter a date of birth that is today or earlier.';
       agePreview.textContent = 'Date of birth cannot be in the future';
       return;
     }
     const age = patientAge({ dob: birthDate });
+    const numericAge = Number.parseInt(age, 10);
+    ageField.readOnly = true;
+    ageField.dataset.calculatedFromDob = 'true';
+    ageField.value = Number.isInteger(numericAge) ? String(numericAge) : '';
+    document.getElementById('patientAgeHelp').textContent = 'Calculated from date of birth.';
     agePreview.textContent = age === '—' ? 'Age unavailable' : `Age ${age}`;
+  }
+
+  function setPatientOptionalFields(expanded) {
+    const form = document.getElementById('patientForm');
+    const optionalFields = [...form.querySelectorAll('[data-registration-optional]')];
+    optionalFields.forEach((field) => field.classList.toggle('hidden', !expanded));
+    const button = document.getElementById('togglePatientOptionalFields');
+    button.setAttribute('aria-expanded', String(expanded));
+    button.textContent = expanded ? 'Show fewer fields' : `Show all fields · ${optionalFields.length} optional`;
+  }
+
+  function setPatientEmergencyFields(expanded) {
+    document.getElementById('patientEmergencyFields').classList.toggle('hidden', !expanded);
+    const button = document.getElementById('togglePatientEmergencyFields');
+    button.setAttribute('aria-expanded', String(expanded));
+    button.textContent = expanded ? '− Hide details' : '＋ Add details';
+  }
+
+  function updatePatientMedicalTagStates(form) {
+    form.querySelectorAll('[data-patient-medical-tag]').forEach((button) => {
+      const field = form.elements.namedItem(button.dataset.field);
+      const selectedValues = String(field?.value || '')
+        .split(/[,;\n]+/)
+        .map((value) => value.trim().toLocaleLowerCase())
+        .filter(Boolean);
+      const selected = selectedValues.includes(button.dataset.value.toLocaleLowerCase());
+      button.setAttribute('aria-pressed', String(selected));
+      button.classList.toggle('selected', selected);
+    });
+  }
+
+  function togglePatientMedicalTag(button, form) {
+    const field = form.elements.namedItem(button.dataset.field);
+    if (!field) return;
+    const value = button.dataset.value;
+    const entries = String(field.value || '').split(/[,;\n]+/).map((entry) => entry.trim()).filter(Boolean);
+    const index = entries.findIndex((entry) => entry.toLocaleLowerCase() === value.toLocaleLowerCase());
+    if (index >= 0) entries.splice(index, 1);
+    else entries.push(value);
+    field.value = entries.join(', ');
+    updatePatientMedicalTagStates(form);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function setPatientFormSaving(form, saving) {
+    form.setAttribute('aria-busy', String(saving));
+    form.querySelectorAll('button[type="submit"]').forEach((button) => {
+      if (!button.dataset.label) button.dataset.label = button.textContent.trim();
+      button.disabled = saving;
+      button.textContent = saving ? 'Saving…' : button.dataset.label;
+    });
+    document.querySelectorAll('#patientForm [data-patient-save-button], .patient-registration-header [data-patient-save-button]')
+      .forEach((button) => {
+        if (!button.dataset.label) button.dataset.label = button.textContent.trim();
+        button.disabled = saving;
+        button.textContent = saving ? 'Saving…' : button.dataset.label;
+      });
+  }
+
+  function showPatientRegistrationSuccess(patient) {
+    document.getElementById('registeredPatientName').textContent = patient.name || 'Patient';
+    document.getElementById('registeredPatientCode').textContent = patient.code || 'Assigned automatically';
+    document.getElementById('registeredPatientPhone').textContent = patient.phone || 'Not provided';
+    document.getElementById('viewRegisteredPatient').dataset.patientId = patient.id || '';
+    openModal('patientRegistrationSuccess');
   }
 
   function updatePatientFullName(form) {
@@ -2488,6 +4615,108 @@
         <div><button type="button" class="action-button" data-load-patient-draft="${escapeHtml(draft.id)}">Resume</button><button type="button" class="action-button danger" data-delete-patient-draft="${escapeHtml(draft.id)}">Delete</button></div>
       </article>
     `).join('') : '<div class="empty-state"><span>✓</span><b>No saved drafts</b><p>Incomplete registrations will appear here.</p></div>';
+  }
+
+  function patientIntakeUrl() {
+    const user = getStoredApiUser();
+    if (!isApiConnected() || !user?.clinicId || !canManagePatientData()) {
+      throw new Error('Sign in as authorized registration staff and connect to the clinic API before sharing online registration.');
+    }
+    const url = new URL('public-registration.html', window.location.href);
+    url.searchParams.set('clinicId', user.clinicId);
+    return url.href;
+  }
+
+  function openPatientIntakeShare() {
+    try {
+      const link = patientIntakeUrl();
+      const target = document.getElementById('patientIntakeQr');
+      target.replaceChildren();
+      document.getElementById('patientIntakeLink').value = link;
+      if (typeof window.QRCode !== 'function') {
+        throw new Error('QR generation is unavailable. Rebuild the website and try again.');
+      }
+      new window.QRCode(target, {
+        text: link,
+        width: 220,
+        height: 220,
+        colorDark: '#102744',
+        colorLight: '#ffffff',
+        correctLevel: window.QRCode.CorrectLevel.M,
+      });
+      openModal('patientIntakeShareModal');
+    } catch (error) {
+      showToast(error.message || 'Unable to create the registration link.');
+    }
+  }
+
+  function renderPatientIntakeSubmissions(submissions) {
+    const list = document.getElementById('patientIntakeSubmissionsList');
+    document.getElementById('patientIntakeCount').textContent = String(submissions.length);
+    list.innerHTML = submissions.length ? submissions.map((submission) => `
+      <article class="patient-intake-submission">
+        <div class="patient-intake-submission-copy">
+          <b>${escapeHtml(submission.fullName)}</b>
+          <small>${escapeHtml(submission.mobile)}${submission.email ? ` · ${escapeHtml(submission.email)}` : ''}</small>
+          <small>Received ${escapeHtml(formatDateTime(submission.createdAt))} · contact consent recorded</small>
+        </div>
+        <div class="patient-intake-submission-actions">
+          <button class="button button-primary button-small" type="button" data-convert-patient-intake="${escapeHtml(submission.id)}">Review in registration</button>
+          <button class="button button-light button-small" type="button" data-discard-patient-intake="${escapeHtml(submission.id)}">Dismiss</button>
+        </div>
+      </article>
+    `).join('') : '<div class="empty-state"><span>✓</span><b>No online pre-registrations</b><p>New submissions will appear here after patients use your clinic link.</p></div>';
+  }
+
+  async function loadPatientIntakeSubmissions() {
+    const list = document.getElementById('patientIntakeSubmissionsList');
+    if (!isApiConnected() || !canManagePatientData()) {
+      showToast('Sign in as authorized registration staff and connect to the clinic API to review online pre-registrations.');
+      return;
+    }
+    list.innerHTML = '<div class="empty-state"><b>Loading pre-registrations…</b></div>';
+    openModal('patientIntakeSubmissionsModal');
+    try {
+      const submissions = await apiRequest('/patients/intake-submissions');
+      renderPatientIntakeSubmissions(submissions);
+    } catch (error) {
+      list.innerHTML = '<div class="empty-state"><b>Pre-registrations could not be loaded</b><p>Check your connection and try again.</p></div>';
+      console.error('Unable to load online patient pre-registrations.', error);
+      showToast(error.message || 'Unable to load pre-registrations.');
+    }
+  }
+
+  async function convertPatientIntakeSubmission(id, button) {
+    if (button) button.disabled = true;
+    try {
+      const draft = normalizeApiPatientDraft(await apiRequest(
+        `/patients/intake-submissions/${encodeURIComponent(id)}/convert`,
+        { method: 'POST' },
+      ));
+      data.patientDrafts = data.patientDrafts.filter((item) => item.id !== draft.id).concat(draft);
+      renderPatients();
+      renderPatientDrafts();
+      closeModal(document.getElementById('patientIntakeSubmissionsModal'));
+      await openPatientEditor(undefined, draft.id);
+      showToast('Pre-registration moved to a staff review draft. Confirm details before saving.');
+    } catch (error) {
+      console.error('Unable to convert online patient pre-registration.', error);
+      showToast(error.message || 'Unable to review this pre-registration.');
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function discardPatientIntakeSubmission(id) {
+    if (!window.confirm('Dismiss this pre-registration and remove its submitted contact details?')) return;
+    try {
+      await apiRequest(`/patients/intake-submissions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const submissions = await apiRequest('/patients/intake-submissions');
+      renderPatientIntakeSubmissions(submissions);
+      showToast('Pre-registration dismissed and submitted details removed.');
+    } catch (error) {
+      console.error('Unable to dismiss online patient pre-registration.', error);
+      showToast(error.message || 'Unable to dismiss this pre-registration.');
+    }
   }
 
   function localPatientHistory(patientId) {
@@ -2641,7 +4870,7 @@
 
   function canManagePatientHistory() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'DOCTOR'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('patient_management', 'edit');
   }
 
   function parseHistoryBoolean(value) {
@@ -2781,7 +5010,7 @@
 
   function canAccessPatientVitals() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'RECEPTIONIST', 'DOCTOR', 'NURSE'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('vitals', 'view');
   }
 
   function normalizePatientVitalsRecord(record) {
@@ -3402,6 +5631,9 @@
       .sort((left, right) => `${right.date} ${right.time}`.localeCompare(`${left.date} ${left.time}`));
     const invoices = data.invoices.filter((item) => item.patientId === patient.id)
       .sort((left, right) => String(right.date || '').localeCompare(String(left.date || '')));
+    const hasBillingAccess = !isApiConnected() || staffHasPermission('billing', 'view');
+    if (!hasBillingAccess && activePatientProfileTab === 'billing') activePatientProfileTab = 'overview';
+    if (!hasBillingAccess && activeTimelineFilter === 'billing') activeTimelineFilter = 'all';
     const nextAppointment = appointments.find((item) => item.status !== 'Cancelled' && item.date >= dateKey(today));
     const latestRecord = records[0];
     const patientType = getPatientType(patient.id);
@@ -3443,7 +5675,7 @@
       ...(canViewClinicalRecords() ? [['investigations', `Laboratory reports (${records.filter((record) => record.tests || record.investigationAdvice).length})`]] : []),
       ...(canViewClinicalRecords() ? [['documents', `Documents (${records.reduce((count, record) => count + (record.reports?.length || 0), 0) + externalRecords.filter((record) => record.fileDataUrl).length})`]] : []),
       ['appointments', `Appointments (${appointments.length})`],
-      ['billing', `Billing (${invoices.length})`],
+      ...(hasBillingAccess ? [['billing', `Billing (${invoices.length})`]] : []),
       ['timeline', 'Timeline'],
     ];
     let panel = '';
@@ -3453,6 +5685,7 @@
           <aside class="patient-profile-sidebar">
             <section class="patient-overview-card"><h3>Personal details</h3><dl>
               <div><dt>Date of birth</dt><dd>${escapeHtml(patient.dob ? formatDate(patient.dob) : '—')}</dd></div>
+              <div><dt>Age</dt><dd>${escapeHtml(patientAge(patient))}</dd></div>
               <div><dt>Gender</dt><dd>${escapeHtml(patient.gender || '—')}</dd></div>
               <div><dt>Blood group</dt><dd>${escapeHtml(patient.bloodGroup || '—')}</dd></div>
               <div><dt>Marital status</dt><dd>${escapeHtml(patient.maritalStatus || '—')}</dd></div>
@@ -3465,7 +5698,7 @@
               <div><dt>Phone</dt><dd>${escapeHtml(patient.emergencyPhone || '—')}</dd></div>
             </dl></section>
             <section class="patient-overview-card"><h3>Medical alerts</h3><p class="${allergies ? 'patient-overview-alert' : 'patient-overview-muted'}">${recordText(allergies || 'Allergy status not recorded')}</p>
-              <dl><div><dt>Conditions</dt><dd>${recordText(patient.medicalHistory || '—')}</dd></div><div><dt>Current medication</dt><dd>${recordText(patient.currentMedications || '—')}</dd></div><div><dt>Previous treatment</dt><dd>${recordText(patient.surgicalHistory || '—')}</dd></div><div><dt>Family history</dt><dd>${recordText(patient.familyHistory || '—')}</dd></div></dl>
+              <dl><div><dt>Conditions</dt><dd>${recordText(patient.medicalHistory || '—')}</dd></div><div><dt>Personal history</dt><dd>${recordText(patient.personalHistory || '—')}</dd></div><div><dt>Current medication</dt><dd>${recordText(patient.currentMedications || '—')}</dd></div><div><dt>Previous treatment</dt><dd>${recordText(patient.surgicalHistory || '—')}</dd></div><div><dt>Family history</dt><dd>${recordText(patient.familyHistory || '—')}</dd></div></dl>
               ${canViewClinicalRecords() ? `<button type="button" class="action-button" data-profile-tab="medical">View full medical history</button>` : ''}
             </section>
             <section class="patient-overview-card"><h3>Insurance</h3><dl>
@@ -3478,7 +5711,7 @@
             <div class="patient-overview-stats">
               <article><span>Total visits</span><strong>${records.length}</strong><small>All time</small></article>
               <article><span>Last visit</span><strong>${latestRecord ? escapeHtml(formatDate(latestRecord.visitDate)) : '—'}</strong><small>${escapeHtml(latestRecord?.doctorName || 'No visit recorded')}</small></article>
-              <article><span>Outstanding</span><strong class="${outstanding > 0 ? 'is-pending' : 'is-paid'}">${money(outstanding)}</strong><small>Paid ${money(totalPaid)}</small></article>
+              ${hasBillingAccess ? `<article><span>Outstanding</span><strong class="${outstanding > 0 ? 'is-pending' : 'is-paid'}">${money(outstanding)}</strong><small>Paid ${money(totalPaid)}</small></article>` : ''}
             </div>
             <section class="patient-overview-card patient-overview-vitals"><div class="patient-overview-card-heading"><h3>Latest vitals</h3><span>${latestRecord ? escapeHtml(formatDate(latestRecord.visitDate)) : 'No readings'}</span></div>
               ${latestVitals.length ? `<div class="patient-vitals-strip">${latestVitals.map(([label, value]) => `<div><small>${escapeHtml(label)}</small><b>${escapeHtml(value)}</b></div>`).join('')}</div>` : '<p class="patient-overview-muted">Vitals recorded during visits will appear here.</p>'}
@@ -3495,10 +5728,10 @@
                 ${reportSummary.length ? `<div class="patient-overview-list">${reportSummary.map((report) => `<article><span class="patient-overview-date">${escapeHtml(formatDate(String(report.reportDate || report.visitDate).slice(0, 10)))}</span><div><b>${escapeHtml(report.name || 'Clinical report')}</b><small>${escapeHtml(report.notes || 'Visit document')}</small></div></article>`).join('')}</div>` : '<p class="patient-overview-muted">No documents uploaded.</p>'}
               </section>
             </div>
-            <section class="patient-overview-card"><div class="patient-overview-card-heading"><h3>Full history &amp; receipts</h3><span>${records.length + invoices.length} records</span></div>
-              ${records.length || invoices.length ? `<div class="patient-overview-list">${[
+            <section class="patient-overview-card"><div class="patient-overview-card-heading"><h3>${hasBillingAccess ? 'Full history &amp; receipts' : 'Full visit history'}</h3><span>${records.length + (hasBillingAccess ? invoices.length : 0)} records</span></div>
+              ${records.length || (hasBillingAccess && invoices.length) ? `<div class="patient-overview-list">${[
                 ...records.map((record) => ({ date: record.visitDate, type: 'Visit', title: record.diagnosis || 'Consultation', detail: record.doctorName || 'Doctor not recorded' })),
-                ...invoices.map((invoice) => ({ date: invoice.date, type: 'Bill', title: invoice.number || 'Invoice', detail: `${money(invoice.total)} · ${invoiceStatus(invoice)}` })),
+                ...(hasBillingAccess ? invoices.map((invoice) => ({ date: invoice.date, type: 'Bill', title: invoice.number || 'Invoice', detail: `${money(invoice.total)} · ${invoiceStatus(invoice)}` })) : []),
               ].sort((left, right) => String(right.date || '').localeCompare(String(left.date || ''))).slice(0, 5).map((item) => `<article><span class="patient-overview-date">${escapeHtml(formatDate(String(item.date || '').slice(0, 10)))}</span><div><b>${escapeHtml(item.title)}</b><small>${escapeHtml(item.type)} · ${escapeHtml(item.detail)}</small></div></article>`).join('')}</div>` : '<p class="patient-overview-muted">Patient visits and receipts will appear here.</p>'}
             </section>
             <div class="patient-profile-actions">${canViewClinicalRecords() ? `<button type="button" class="button button-light" data-profile-history="${escapeHtml(patient.id)}">Open clinical timeline</button>` : ''}${canManagePatientData() ? `<button type="button" class="button button-light" data-profile-appointment="${escapeHtml(patient.id)}">Schedule appointment</button><button type="button" class="button button-light" data-profile-edit="${escapeHtml(patient.id)}">Edit patient details</button>` : ''}</div>
@@ -3520,7 +5753,7 @@
       panel = `
         <section class="external-records-intro">
           <div><h3>Previous / outside doctor records</h3><p>Information from other hospitals or clinicians. These records do not become CSK Clinic encounters.</p></div>
-          <button type="button" class="button button-primary" data-add-external-record="${escapeHtml(patient.id)}">＋ Add outside record</button>
+          ${canManagePatientHistory() ? `<button type="button" class="button button-primary" data-add-external-record="${escapeHtml(patient.id)}">＋ Add outside record</button>` : ''}
         </section>
         ${externalRecords.length ? `<div class="patient-profile-list external-record-list">${externalRecords.map((record) => `
           <article class="patient-profile-entry external-record-entry">
@@ -3532,7 +5765,7 @@
             ${record.investigations ? `<div class="external-record-field"><small>Tests / investigations</small>${recordText(record.investigations)}</div>` : ''}
             ${record.notes ? `<div class="external-record-field"><small>Additional notes</small>${recordText(record.notes)}</div>` : ''}
             ${record.fileDataUrl ? `<a class="external-record-attachment" href="${escapeHtml(record.fileDataUrl)}" download="${escapeHtml(record.fileName || 'outside-medical-record')}" target="_blank" rel="noopener noreferrer">Open attachment · ${escapeHtml(record.fileName || 'View file')}</a>` : '<span class="external-record-no-attachment">No attachment</span>'}
-            <div class="patient-profile-actions"><button type="button" class="action-button" data-edit-external-record="${escapeHtml(record.id)}">Edit all details</button></div>
+            ${canManagePatientHistory() ? `<div class="patient-profile-actions"><button type="button" class="action-button" data-edit-external-record="${escapeHtml(record.id)}">Edit all details</button></div>` : ''}
           </article>
         `).join('')}</div>` : '<div class="empty-state"><span>▤</span><b>No outside-provider records</b><p>Add previous doctor reports, diagnosis and treatment details here. CSK Clinic visits remain in the Visits tab.</p></div>'}
       `;
@@ -3585,7 +5818,7 @@
           <div class="patient-profile-entry-head"><b>${escapeHtml(item.name || item.medicineName || item.medicine?.name || 'Medicine')}</b><span>${escapeHtml(formatDate(item.prescriptionDate))}${item.revision ? ` · Version ${escapeHtml(item.revision)}` : ''}</span></div>
           <p>${escapeHtml([item.genericName, item.brand, item.manufacturer, item.dosage, item.frequency, item.route].filter(Boolean).join(' · ') || 'Prescription details not recorded')}</p>
           <p>Prescribed by ${escapeHtml(item.doctorName || 'Doctor not recorded')}${item.durationDays ? ` · ${escapeHtml(item.durationDays)} days` : ''}${item.quantity ? ` · Quantity ${escapeHtml(item.quantity)}` : ''}${item.foodTiming ? ` · ${escapeHtml(item.foodTiming)}` : ''}</p>
-          <p>${dispensed || administered || billed ? `Dispensed ${dispensed} · administered ${administered} · billed ${billed}${remaining !== null ? ` · ${remaining} remaining` : ''}` : 'Not dispensed or administered'}</p>
+          <p>${dispensed || administered || billed ? `Dispensed ${dispensed} · administered ${administered}${hasBillingAccess ? ` · billed ${billed}` : ''}${remaining !== null ? ` · ${remaining} remaining` : ''}` : 'Not dispensed or administered'}</p>
           ${(item.dispenses || []).length ? `<div class="patient-profile-payments">${item.dispenses.map((entry) => `<span>${escapeHtml(formatDate(String(entry.createdAt || '').slice(0, 10)))} · ${escapeHtml(entry.quantity)} dispensed · ${escapeHtml(entry.dispensedBy?.email || 'Pharmacy')}</span>`).join('')}</div>` : ''}
           ${canCreateInvoices() && item.medicineId && (remaining === null || remaining > 0) ? `<button type="button" class="action-button" data-bill-patient-prescription="${escapeHtml(item.id)}" data-patient-id="${escapeHtml(patient.id)}">Bill remaining</button>` : ''}
         </article>`;
@@ -3619,7 +5852,7 @@
             const supply = usage.consumable || data.consumables.find((entry) => entry.id === usage.itemId);
             const quantity = Math.abs(Number(usage.quantityDelta || 0));
             const date = isApiConnected() ? String(usage.createdAt || '').slice(0, 10) : String(usage.createdAt || '').slice(0, 10);
-            return `<article class="patient-profile-entry"><div class="patient-profile-entry-head"><b>${escapeHtml(supply?.name || 'Clinical supply')}</b><span>${escapeHtml(formatDate(date))}</span></div><p>${escapeHtml(supply?.category?.name || supply?.category || 'Clinical supply')} · ${quantity} ${escapeHtml(supply?.unit || 'unit')}${usage.invoiceId ? ' · Included in billing' : ''}</p><p>${escapeHtml(usage.reason || 'Used for patient care')}</p><p>Recorded by ${escapeHtml(usage.user?.email || usage.recordedBy || 'Clinic staff')}</p></article>`;
+            return `<article class="patient-profile-entry"><div class="patient-profile-entry-head"><b>${escapeHtml(supply?.name || 'Clinical supply')}</b><span>${escapeHtml(formatDate(date))}</span></div><p>${escapeHtml(supply?.category?.name || supply?.category || 'Clinical supply')} · ${quantity} ${escapeHtml(supply?.unit || 'unit')}${hasBillingAccess && usage.invoiceId ? ' · Included in billing' : ''}</p><p>${escapeHtml(usage.reason || 'Used for patient care')}</p><p>Recorded by ${escapeHtml(usage.user?.email || usage.recordedBy || 'Clinic staff')}</p></article>`;
           }).join('')}</div>`
         : '<div class="empty-state"><span>◇</span><b>No supply usage</b><p>Clinical consumables used for this patient will appear here with quantity and billing status.</p></div>';
     } else if (activePatientProfileTab === 'appointments') {
@@ -3630,13 +5863,15 @@
       records.forEach((record) => events.push({ date: record.visitDate, title: record.encounterType === 'IPD' ? 'Hospital encounter' : 'Clinic visit', detail: record.diagnosis || record.symptoms || record.doctorName || 'Visit record' }));
       externalRecords.forEach((record) => events.push({ date: record.recordDate, title: 'Outside medical record', detail: `${record.recordType || 'Record'} · ${record.facilityName || record.doctorName || 'External provider'}` }));
       appointments.forEach((appointment) => events.push({ date: appointment.date, title: 'Appointment', detail: `${appointment.doctor || 'Doctor'} · ${appointment.status}` }));
-      invoices.forEach((invoice) => events.push({ date: invoice.date, title: 'Billing event', detail: `${invoice.number} · ${money(invoice.total)} · ${invoiceStatus(invoice)}` }));
+      if (hasBillingAccess) {
+        invoices.forEach((invoice) => events.push({ date: invoice.date, title: 'Billing event', detail: `${invoice.number} · ${money(invoice.total)} · ${invoiceStatus(invoice)}` }));
+      }
       consumableUsages.forEach((usage) => {
         const supply = usage.consumable || data.consumables.find((entry) => entry.id === usage.itemId);
         events.push({
           date: isApiConnected() ? String(usage.createdAt || '').slice(0, 10) : String(usage.createdAt || '').slice(0, 10),
           title: 'Clinical supply used',
-          detail: `${supply?.name || 'Supply'} · ${Math.abs(Number(usage.quantityDelta || 0))} ${supply?.unit || 'unit'}${usage.invoiceId ? ' · Added to invoice' : ''}`,
+          detail: `${supply?.name || 'Supply'} · ${Math.abs(Number(usage.quantityDelta || 0))} ${supply?.unit || 'unit'}${hasBillingAccess && usage.invoiceId ? ' · Added to invoice' : ''}`,
         });
       });
       const filteredEvents = events.filter((event) => {
@@ -3657,7 +5892,7 @@
         if (activeTimelineTo && event.date > activeTimelineTo) return false;
         return true;
       }).sort((left, right) => String(right.date).localeCompare(String(left.date)));
-      panel = `<div class="patient-timeline-tools"><select id="patientTimelineFilter" aria-label="Filter timeline event type"><option value="all">All events</option><option value="registration">Registration</option><option value="visits">Clinic / hospital visits</option><option value="outside">Outside records</option><option value="appointments">Appointments</option><option value="billing">Billing</option><option value="supplies">Clinical supplies</option></select><label>From<input id="patientTimelineFrom" type="date" value="${escapeHtml(activeTimelineFrom)}"></label><label>To<input id="patientTimelineTo" type="date" value="${escapeHtml(activeTimelineTo)}"></label><button type="button" class="button button-light button-small" id="clearPatientTimeline">Clear</button></div>${filteredEvents.length
+      panel = `<div class="patient-timeline-tools"><select id="patientTimelineFilter" aria-label="Filter timeline event type"><option value="all">All events</option><option value="registration">Registration</option><option value="visits">Clinic / hospital visits</option><option value="outside">Outside records</option><option value="appointments">Appointments</option>${hasBillingAccess ? '<option value="billing">Billing</option>' : ''}<option value="supplies">Clinical supplies</option></select><label>From<input id="patientTimelineFrom" type="date" value="${escapeHtml(activeTimelineFrom)}"></label><label>To<input id="patientTimelineTo" type="date" value="${escapeHtml(activeTimelineTo)}"></label><button type="button" class="button button-light button-small" id="clearPatientTimeline">Clear</button></div>${filteredEvents.length
         ? `<div class="patient-timeline">${filteredEvents.map((event) => `<article><time>${escapeHtml(formatDate(event.date))}</time><div><b>${escapeHtml(event.title)}</b><p>${escapeHtml(event.detail)}</p></div></article>`).join('')}</div>`
         : '<div class="empty-state"><span>◷</span><b>No timeline events</b><p>Registration and clinical events will appear here.</p></div>'}`;
     } else {
@@ -3735,31 +5970,38 @@
     openModal('patientProfileModal');
     try {
       if (isApiConnected()) {
-        patient = normalizeApiPatient(await apiRequest(`/patients/${encodeURIComponent(patientId)}`));
+        const patientPath = `/patients/${encodeURIComponent(patientId)}`;
+        const canLoadVitals = canAccessPatientVitals();
+        const canLoadClinicalRecords = canViewClinicalRecords();
+        const [patientResult, vitalsResult, historyResult, recordsResult, externalRecordsResult, consumableUsagesResult] = await Promise.all([
+          apiRequest(patientPath),
+          canLoadVitals ? apiRequest(`${patientPath}/vitals`) : Promise.resolve(null),
+          canLoadClinicalRecords ? apiRequest(`${patientPath}/history`) : Promise.resolve(null),
+          canLoadClinicalRecords ? apiRequest(`${patientPath}/records`) : Promise.resolve(null),
+          canLoadClinicalRecords ? apiRequest(`${patientPath}/external-records`) : Promise.resolve(null),
+          canLoadClinicalRecords ? apiRequest(`${patientPath}/consumable-usages`) : Promise.resolve(null),
+        ]);
+        patient = normalizeApiPatient(patientResult);
         data.patients = data.patients.map((item) => item.id === patientId ? { ...item, ...patient } : item);
-        if (canAccessPatientVitals()) {
-          const vitals = await apiRequest(`/patients/${encodeURIComponent(patientId)}/vitals`);
-          if (!Array.isArray(vitals)) throw new Error('The clinic API returned an invalid patient vitals list.');
-          activePatientVitals = vitals.map(normalizePatientVitalsRecord);
+        if (canLoadVitals) {
+          if (!Array.isArray(vitalsResult)) throw new Error('The clinic API returned an invalid patient vitals list.');
+          activePatientVitals = vitalsResult.map(normalizePatientVitalsRecord);
         }
-        if (canViewClinicalRecords()) {
-          activePatientHistory = await apiRequest(`/patients/${encodeURIComponent(patientId)}/history`);
-          if (!activePatientHistory || !Array.isArray(activePatientHistory.medicalConditions)) {
+        if (canLoadClinicalRecords) {
+          if (!historyResult || !Array.isArray(historyResult.medicalConditions)) {
             throw new Error('The clinic API returned an invalid patient history.');
           }
-          const records = await apiRequest(`/patients/${encodeURIComponent(patientId)}/records`);
-          if (!Array.isArray(records)) throw new Error('The clinic API returned an invalid clinical history.');
+          activePatientHistory = historyResult;
+          if (!Array.isArray(recordsResult)) throw new Error('The clinic API returned an invalid clinical history.');
           data.patientRecords = data.patientRecords.filter((record) => record.patientId !== patientId)
-            .concat(records.map((record) => normalizeApiEncounter({ ...record, patientId })));
+            .concat(recordsResult.map((record) => normalizeApiEncounter({ ...record, patientId })));
           patientVisitHistoryLoaded.add(patientId);
-          const externalRecords = await apiRequest(`/patients/${encodeURIComponent(patientId)}/external-records`);
-          if (!Array.isArray(externalRecords)) throw new Error('The clinic API returned an invalid outside-provider history.');
+          if (!Array.isArray(externalRecordsResult)) throw new Error('The clinic API returned an invalid outside-provider history.');
           data.externalMedicalRecords = data.externalMedicalRecords.filter((record) => record.patientId !== patientId)
-            .concat(externalRecords.map((record) => normalizeApiExternalMedicalRecord({ ...record, patientId })));
-          const consumableUsages = await apiRequest(`/patients/${encodeURIComponent(patientId)}/consumable-usages`);
-          if (!Array.isArray(consumableUsages)) throw new Error('The clinic API returned invalid supply usage.');
+            .concat(externalRecordsResult.map((record) => normalizeApiExternalMedicalRecord({ ...record, patientId })));
+          if (!Array.isArray(consumableUsagesResult)) throw new Error('The clinic API returned invalid supply usage.');
           data.consumableUsages = (data.consumableUsages || []).filter((usage) => usage.patientId !== patientId)
-            .concat(consumableUsages.map((usage) => ({ ...usage, patientId })));
+            .concat(consumableUsagesResult.map((usage) => ({ ...usage, patientId })));
         }
       } else {
         activePatientHistory = localPatientHistory(patientId);
@@ -3775,11 +6017,11 @@
 
   function canViewClinicalRecords() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'DOCTOR', 'NURSE'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('patient_management', 'view');
   }
 
   function openExternalMedicalRecordEditor(patientId, recordId = '') {
-    if (!canViewClinicalRecords()) {
+    if (!canManagePatientHistory()) {
       showToast('Your account does not have permission to manage clinical records.');
       return;
     }
@@ -4102,12 +6344,7 @@
 
   function canWriteConsultationPrescriptions() {
     if (!isApiConnected()) return true;
-    return [
-      'SUPER_ADMIN',
-      'CLINIC_OWNER',
-      'CLINIC_ADMIN',
-      'DOCTOR',
-    ].includes(getStoredApiUser()?.role);
+    return staffHasPermission('prescription', 'create');
   }
 
   function prescriptionVersionMarkup(record, patientId) {
@@ -5123,7 +7360,7 @@
       return match ? `${match[3]}/${match[2]}/${match[1]}` : date;
     };
     const followUpDate = version.nextVisitDate || record.followUpDate || '';
-    const age = patient.dob ? patientAge(patient).replace(/\s*yrs?$/i, '') : '';
+    const age = patientAge(patient).replace(/\s*yrs?$/i, '');
     const genderValue = String(patient.gender || '').trim();
     const gender = ({ MALE: 'Male', FEMALE: 'Female', OTHER: 'Other' })[genderValue.toUpperCase()] || genderValue;
     const systolic = readVital('systolicMmHg');
@@ -5765,7 +8002,7 @@
 
   function canCreateInvoices() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'RECEPTIONIST', 'ACCOUNTANT', 'PHARMACIST'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('billing', 'create');
   }
 
   async function openPatientRecords(patientId) {
@@ -5828,7 +8065,7 @@
 
   function canManageClinicalEncounters() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'DOCTOR'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('doctor_workspace', 'manage');
   }
 
   function openPatientEncounterEditor(patientId, encounterId = '') {
@@ -5919,7 +8156,7 @@
 
   function canRecordNurseIntake() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'NURSE'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('nurse_workspace', 'manage');
   }
 
   function updateNurseIntakeBmi() {
@@ -6176,16 +8413,48 @@
   }
 
   function renderAppointments() {
+    const doctors = [...new Set(data.appointments.map((appointment) => appointment.doctor).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const departments = [...new Set(data.appointments.map((appointment) => appointment.department).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const updateFilterOptions = (select, values, allLabel) => {
+      const selected = select.value;
+      select.innerHTML = `<option value="">${escapeHtml(allLabel)}</option>${values.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join('')}`;
+      if (values.includes(selected)) select.value = selected;
+    };
+    updateFilterOptions(document.getElementById('appointmentDoctorFilter'), doctors, 'All doctors');
+    updateFilterOptions(document.getElementById('appointmentDepartmentFilter'), departments, 'All departments');
+    const knownStatuses = ['Scheduled', 'Checked in', 'In progress', 'Completed', 'Cancelled', 'No show'];
+    const statuses = [...new Set([...knownStatuses, ...data.appointments.map((appointment) => appointment.status).filter(Boolean)])];
+    updateFilterOptions(document.getElementById('appointmentStatusFilter'), statuses, 'All statuses');
     const query = document.getElementById('appointmentSearch').value.trim().toLowerCase();
+    const phoneQuery = patientPhoneKey(query);
+    const dateFrom = document.getElementById('appointmentDateFrom').value;
+    const dateTo = document.getElementById('appointmentDateTo').value;
+    const doctorFilter = document.getElementById('appointmentDoctorFilter').value;
+    const statusFilter = document.getElementById('appointmentStatusFilter').value;
+    const departmentFilter = document.getElementById('appointmentDepartmentFilter').value;
     const rows = [...data.appointments].filter((appointment) => {
-      const name = patientById(appointment.patientId)?.name || '';
-      return `${name} ${appointment.doctor} ${appointment.department} ${appointment.reason}`.toLowerCase().includes(query);
+      const patient = patientById(appointment.patientId);
+      const textMatch = [patient?.name, patient?.code, appointment.doctor, appointment.department, appointment.reason]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+      const phoneMatch = phoneQuery.length >= 3 && patientPhoneKey(patient?.phone).includes(phoneQuery);
+      if (query && !textMatch && !phoneMatch) return false;
+      if (dateFrom && appointment.date < dateFrom) return false;
+      if (dateTo && appointment.date > dateTo) return false;
+      if (doctorFilter && appointment.doctor !== doctorFilter) return false;
+      if (statusFilter && appointment.status !== statusFilter) return false;
+      if (departmentFilter && appointment.department !== departmentFilter) return false;
+      return true;
     }).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
-    document.getElementById('appointmentsEmpty').classList.toggle('hidden', rows.length > 0);
+    const emptyState = document.getElementById('appointmentsEmpty');
+    emptyState.classList.toggle('hidden', rows.length > 0);
+    emptyState.querySelector('b').textContent = data.appointments.length ? 'No appointments match these filters.' : 'No appointments yet';
+    emptyState.querySelector('p').textContent = data.appointments.length
+      ? 'Try adjusting your search or clearing one or more filters.'
+      : 'Schedule a patient visit to see it here.';
     document.getElementById('appointmentsTable').innerHTML = rows.map((appointment) => {
       const patient = patientById(appointment.patientId);
       const statusClass = appointment.status === 'Cancelled' ? 'cancelled' : appointment.status === 'Scheduled' ? 'pending' : '';
-      return `<tr><td>${escapeHtml(patient?.name || 'Patient record unavailable')}</td><td>${escapeHtml(appointment.doctor)}</td><td>${escapeHtml(appointment.department || '—')}</td><td>${escapeHtml(formatDate(appointment.date))} · ${escapeHtml(formatTime(appointment.time))}</td><td>${escapeHtml(appointment.reason || '—')}</td><td><span class="status-pill ${statusClass}">${escapeHtml(appointment.status)}</span></td><td>${appointment.status === 'Scheduled' && canManagePatientData() ? `<button class="action-button" data-check-in-appointment="${escapeHtml(appointment.id)}">Check in</button>` : ''}${appointment.status !== 'Cancelled' && appointment.status !== 'Completed' ? `<button class="action-button danger" data-cancel-appointment="${escapeHtml(appointment.id)}">Cancel</button>` : ''}</td></tr>`;
+      return `<tr><td><b>${escapeHtml(patient?.name || 'Patient record unavailable')}</b><small class="table-secondary">${escapeHtml(patient?.code || '')} · ${escapeHtml(patient?.phone || '')}</small></td><td>${escapeHtml(appointment.doctor)}</td><td>${escapeHtml(appointment.department || '—')}</td><td>${escapeHtml(formatDate(appointment.date))} · ${escapeHtml(formatTime(appointment.time))}</td><td>${escapeHtml(appointment.reason || '—')}</td><td><span class="status-pill ${statusClass}">${escapeHtml(appointment.status)}</span></td><td>${appointment.status === 'Scheduled' && canManagePatientData() ? `<button class="action-button" data-check-in-appointment="${escapeHtml(appointment.id)}">Check in</button>` : ''}${appointment.status !== 'Cancelled' && appointment.status !== 'Completed' ? `<button class="action-button danger" data-cancel-appointment="${escapeHtml(appointment.id)}">Cancel</button>` : ''}</td></tr>`;
     }).join('');
     renderPatientQueue();
   }
@@ -6273,7 +8542,7 @@
         const points = sorted.map((record) => ({ record, value: record[metric.key] }))
           .filter((point) => point.value !== null && point.value !== undefined && Number.isFinite(Number(point.value)));
         const chart = points.length < 2
-          ? '<p class="muted">Add another reading to compare visits.</p>'
+          ? `<svg viewBox="0 0 240 52" role="img" aria-label="${escapeHtml(`${metric.label} ${activeDoctorVitalsChartType} trend`)}"><polyline points="8,44" fill="none" stroke="#0da99b" stroke-width="2.5"></polyline></svg><p class="muted">Add another reading to compare visits.</p>`
           : (() => {
             const values = points.map((point) => Number(point.value));
             const minimum = Math.min(...values);
@@ -6449,7 +8718,7 @@
         <div><dt>Known allergies</dt><dd class="${allergy ? 'doctor-alert-text' : ''}">${recordText(allergy || 'No allergy recorded')}</dd></div>
         <div><dt>Current medications</dt><dd>${recordText(patient.currentMedications || 'Not recorded')}</dd></div>
         <div><dt>Previous treatment</dt><dd>${recordText(patient.surgicalHistory || 'Not recorded')}</dd></div>
-      </dl>${medicalConditions.length ? `<div class="doctor-structured-history">${medicalConditions.map((item) => `<article><b>${recordText(item.condition || item.name)}</b><small>${escapeHtml(item.status || 'Active')}${item.diagnosedAt ? ` · Diagnosed ${escapeHtml(formatDate(String(item.diagnosedAt).slice(0, 10)))}` : ''}</small>${item.currentMedication ? `<p><b>Medication:</b> ${recordText(item.currentMedication)}</p>` : ''}${item.previousTreatment ? `<p><b>Previous treatment:</b> ${recordText(item.previousTreatment)}</p>` : ''}${item.doctorRemarks ? `<p><b>Doctor remarks:</b> ${recordText(item.doctorRemarks)}</p>` : ''}</article>`).join('')}</div>` : ''}</section>
+      </dl>
       <section class="doctor-record-card"><h3>Family medical history</h3>
         ${familyHistoryMembers.length ? `<div class="doctor-structured-history">${familyHistoryMembers.map((member) => `<article><b>${recordText(member.relationship === 'Other' ? member.customRelationship || 'Other' : member.relationship)}</b><small>Age at diagnosis: ${member.ageAtDiagnosis ?? 'Not recorded'}</small><p><b>Conditions:</b> ${recordText((member.conditions || []).map((item) => item.condition || item.name || item).join(', ') || 'Not recorded')}</p>${member.remarks ? `<p><b>Remarks:</b> ${recordText(member.remarks)}</p>` : ''}</article>`).join('')}</div>` : `<p class="muted">${recordText(patient.familyHistory || 'No family history recorded.')}</p>`}
       </section>
@@ -6653,7 +8922,6 @@
           </article>`;
         }).join('')}</div>` : '<div class="empty-state"><span>✚</span><b>No medicines or injections in this prescription</b><p>Non-medication advice is available on the doctor’s prescription.</p></div>'}
         ${latestVersion?.followUpInstructions ? `<div class="nurse-prescription-follow-up"><b>Follow-up / advice</b><p>${recordText(latestVersion.followUpInstructions)}</p></div>` : ''}
-        ${isApiConnected() && activeEntry.encounterId ? `<div class="nurse-prescription-follow-up"><b>Visit billing</b><p>Preview and generate one invoice from completed nursing administrations and billable orders.</p><button type="button" class="button button-primary button-small" data-preview-visit-bill="${escapeHtml(activeEntry.encounterId)}">Generate patient bill</button></div>` : ''}
       </section>`;
   }
 
@@ -6770,7 +9038,7 @@
             quantityAfter: medicine.quantity,
             reason: `Nurse administration for encounter ${activeNurseQueueTokenId}`,
             createdAt: new Date().toISOString(),
-            recordedBy: getStoredApiUser()?.email || 'Demo clinic staff',
+            recordedBy: getStoredApiUser()?.email || 'Clinic staff',
           };
           data.inventoryMovements.push(stockMovement);
         }
@@ -6928,16 +9196,21 @@
 
     const doctorSelect = document.getElementById('checkInDoctor');
     if (isApiConnected()) {
+      doctorSelect.disabled = false;
       doctorSelect.innerHTML = '<option value="">Loading doctors...</option>';
       try {
         const doctors = await apiRequest('/appointments/doctors');
         doctorSelect.innerHTML = '<option value="">Select doctor</option>' + doctors
           .map((doctor) => `<option value="${escapeHtml(doctor.id)}">${escapeHtml(doctor.email)}</option>`)
           .join('');
-        if (!doctors.length) doctorSelect.innerHTML = '<option value="">No active doctors configured</option>';
+        if (!doctors.length) {
+          showToast('No active doctors are available. Add or activate a Doctor account before checking in a patient.');
+          return;
+        }
         doctorSelect.value = appointment?.doctorId || '';
       } catch (error) {
         doctorSelect.innerHTML = '<option value="">Unable to load doctors</option>';
+        doctorSelect.disabled = true;
         showToast(error.message || 'Unable to load doctors.');
         return;
       }
@@ -6980,7 +9253,7 @@
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      await refreshLiveData();
+      scheduleLiveDataRefresh();
       await refreshDoctorDashboard();
     } else {
       queueEntry.status = status;
@@ -7024,15 +9297,62 @@
     if (medicine.expiry && medicine.expiry <= shiftDate(45)) return 'Expiring soon';
     return 'In stock';
   }
+  let medicineRateImportPreviewRows = [];
+  function medicineRateImportKey(medicine) {
+    return `${String(medicine.name || '').trim().toLocaleLowerCase()}\u0000${String(medicine.productSize || '').trim().toLocaleLowerCase()}`;
+  }
+  async function openMedicineRateImport() {
+    const items = window.CSKClinicMedicineRateImport;
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('The medicine rate-list import data is unavailable or incomplete.');
+    }
+
+    const inventory = isApiConnected()
+      ? (await Promise.all([
+        apiListAll('/medicines?active=true'),
+        apiListAll('/medicines?active=false'),
+      ])).flat()
+      : data.medicines;
+    const existing = new Set(inventory.map(medicineRateImportKey));
+    medicineRateImportPreviewRows = items.map((item) => ({
+      item,
+      exists: existing.has(medicineRateImportKey({ name: item.name, productSize: item.productSize })),
+    }));
+
+    document.getElementById('medicineRateImportRows').innerHTML = medicineRateImportPreviewRows.map(({ item, exists }) => {
+      const history = item.sourceRateHistory.map((entry) =>
+        `${money(entry.rate)} · ${escapeHtml(entry.invoiceRef)}`
+      ).join('<br>');
+      return `<tr><td><b>${escapeHtml(item.name)}</b><br><small>${escapeHtml(item.productSize)}</small></td><td>${money(item.mrp)}</td><td>${money(item.latestRate)}</td><td>${history}</td><td><span class="status-pill ${exists ? 'pending' : ''}">${exists ? 'Already exists · skip' : 'Ready to import'}</span></td></tr>`;
+    }).join('');
+
+    const readyCount = medicineRateImportPreviewRows.filter((row) => !row.exists).length;
+    const skippedCount = medicineRateImportPreviewRows.length - readyCount;
+    document.getElementById('medicineRateImportSummary').textContent =
+      `${readyCount} new products ready; ${skippedCount} matching products will be skipped.`;
+    const submitButton = document.getElementById('confirmMedicineRateImportButton');
+    submitButton.disabled = readyCount === 0;
+    submitButton.textContent = readyCount ? `Import ${readyCount} items` : 'Nothing new to import';
+    openModal(document.getElementById('medicineRateImportModal'));
+  }
+
   function renderMedicines() {
     const doctorReadOnly = WORKSPACE_MODE === 'doctor';
+    const canImportRateList = !getStoredApiToken() || getEffectiveApiRoles().some((role) =>
+      ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'PHARMACIST'].includes(role)
+    );
     const pharmacyView = document.getElementById('pharmacy');
     pharmacyView.classList.toggle('doctor-medicines-view', doctorReadOnly);
     document.getElementById('addMedicineButton').classList.toggle('hidden', doctorReadOnly);
-    pharmacyView.querySelector('.pharmacy-inventory .page-heading .eyebrow').textContent = doctorReadOnly ? 'DOCTOR MEDICINES' : 'PHARMACY INVENTORY';
+    document.getElementById('importMedicineRateListButton').classList.toggle('hidden', doctorReadOnly || !canImportRateList);
+    pharmacyView.querySelector('.pharmacy-inventory .page-heading .eyebrow').textContent = WORKSPACE_MODE === 'nurse'
+      ? 'MEDICINE AVAILABILITY'
+      : doctorReadOnly ? 'DOCTOR MEDICINES' : 'PHARMACY INVENTORY';
     pharmacyView.querySelector('.pharmacy-inventory .page-heading h1').textContent = doctorReadOnly ? 'Medicines' : 'Inventory & Stock';
     pharmacyView.querySelector('.pharmacy-inventory .page-heading .muted').textContent = doctorReadOnly
-      ? 'Read-only clinic medicine list for use during patient consultations.'
+      ? WORKSPACE_MODE === 'nurse'
+        ? 'Read-only clinic medicine availability for nursing care.'
+        : 'Read-only clinic medicine list for use during patient consultations.'
       : 'Add medicines, track quantities, prices and expiry dates.';
     pharmacyView.querySelector('.pharmacy-inventory .table-toolbar h2').textContent = doctorReadOnly ? 'Clinic medicines' : 'Medicine inventory';
     pharmacyView.querySelector('.pharmacy-inventory .table-toolbar p').textContent = doctorReadOnly
@@ -7396,7 +9716,7 @@
 
   function canManagePharmacyOrders() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'PHARMACIST'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('pharmacy', 'manage');
   }
 
   function renderPharmacyOrders() {
@@ -7421,6 +9741,7 @@
     const orders = [...(data.purchaseOrders || [])].sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
     const canManage = canManagePharmacyOrders();
     document.querySelector('[data-new-supplier]').classList.toggle('hidden', !canManage);
+    document.querySelector('[data-draft-low-stock]').classList.toggle('hidden', !canManage);
     document.querySelector('[data-new-purchase-order]').classList.toggle('hidden', !canManage);
     document.getElementById('suppliersEmpty').classList.toggle('hidden', suppliers.length > 0);
     document.getElementById('purchaseOrdersEmpty').classList.toggle('hidden', orders.length > 0);
@@ -7495,13 +9816,62 @@
     }
     const form = document.getElementById('purchaseOrderForm');
     form.reset();
-    form.elements.namedItem('supplierId').innerHTML = activeSuppliers.map((supplier) => (
+    form.elements.namedItem('supplierId').innerHTML = ['<option value="">Select supplier</option>', ...activeSuppliers.map((supplier) => (
       `<option value="${escapeHtml(supplier.id)}">${escapeHtml(supplier.name)}</option>`
-    )).join('');
+    ))].join('');
     document.getElementById('purchaseOrderLines').innerHTML = '';
     addProcurementLine('purchaseOrderLines', 'cost');
     updateProcurementTotal('purchaseOrderLines', 'purchaseOrderTotal', 'Order total');
     openModal('purchaseOrderModal');
+  }
+
+  function getLowStockPurchaseSuggestions() {
+    const outstandingByMedicine = new Map();
+    for (const order of data.purchaseOrders || []) {
+      if (!['ORDERED', 'PARTIALLY_RECEIVED'].includes(order.status)) continue;
+      for (const line of order.items || []) {
+        const remaining = Math.max(0, Number(line.orderedQuantity || 0) - Number(line.receivedQuantity || 0));
+        outstandingByMedicine.set(line.medicineId, (outstandingByMedicine.get(line.medicineId) || 0) + remaining);
+      }
+    }
+
+    const todayKey = dateKey(new Date());
+    return data.medicines
+      .filter((medicine) => medicine.active !== false && (!medicine.expiry || medicine.expiry >= todayKey))
+      .map((medicine) => ({
+        medicine,
+        quantity: Math.max(
+          0,
+          Number(medicine.reorder || 0) - Number(medicine.quantity || 0) - (outstandingByMedicine.get(medicine.id) || 0),
+        ),
+      }))
+      .filter((suggestion) => suggestion.quantity > 0)
+      .sort((left, right) => left.medicine.name.localeCompare(right.medicine.name));
+  }
+
+  function openLowStockPurchaseDraft() {
+    const suggestions = getLowStockPurchaseSuggestions();
+    if (!suggestions.length) {
+      showToast('No medicine needs reordering after current stock and open orders.');
+      return;
+    }
+
+    openPurchaseOrderForm();
+    const modal = document.getElementById('purchaseOrderModal');
+    if (modal.classList.contains('hidden')) return;
+
+    const form = document.getElementById('purchaseOrderForm');
+    const lines = document.getElementById('purchaseOrderLines');
+    lines.innerHTML = '';
+    for (const suggestion of suggestions) {
+      addProcurementLine('purchaseOrderLines', 'cost');
+      const line = lines.lastElementChild;
+      line.querySelector('.purchase-line-medicine').value = suggestion.medicine.id;
+      line.querySelector('.purchase-line-quantity').value = String(suggestion.quantity);
+      line.querySelector('.purchase-line-cost').value = String(suggestion.medicine.cost || 0);
+    }
+    form.elements.namedItem('notes').value = 'Suggested from current stock; review quantities and supplier before creating.';
+    updateProcurementTotal('purchaseOrderLines', 'purchaseOrderTotal', 'Order total');
   }
 
   function openPharmacyOrderForm() {
@@ -7552,7 +9922,7 @@
     };
     if (isApiConnected()) {
       await apiRequest('/procurement/suppliers', { method: 'POST', body: JSON.stringify(supplier) });
-      await refreshLiveData();
+      scheduleLiveDataRefresh();
     } else {
       data.suppliers.push({ id: makeId('supplier'), ...supplier, active: true, orderCount: 0, createdAt: new Date().toISOString() });
       save();
@@ -7573,7 +9943,7 @@
     };
     if (isApiConnected()) {
       await apiRequest('/procurement/purchase-orders', { method: 'POST', body: JSON.stringify(payload) });
-      await refreshLiveData();
+      scheduleLiveDataRefresh();
     } else {
       const supplier = data.suppliers.find((item) => item.id === payload.supplierId);
       if (!supplier || supplier.active === false) throw new Error('Select an active supplier.');
@@ -7630,7 +10000,7 @@
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      await refreshLiveData();
+      scheduleLiveDataRefresh();
     } else {
       const order = data.purchaseOrders.find((entry) => entry.id === orderId);
       if (!order || !['ORDERED', 'PARTIALLY_RECEIVED'].includes(order.status)) throw new Error('This purchase order is no longer open.');
@@ -7688,7 +10058,7 @@
     };
     if (isApiConnected()) {
       await apiRequest('/pharmacy/orders', { method: 'POST', body: JSON.stringify(payload) });
-      await refreshLiveData();
+      scheduleLiveDataRefresh();
     } else {
       const patient = patientById(payload.patientId);
       if (!patient || patient.status === 'Archived') throw new Error('Choose an active registered patient.');
@@ -7725,7 +10095,7 @@
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      await refreshLiveData();
+      scheduleLiveDataRefresh();
     } else {
       const allowed = {
         RECEIVED: ['CONFIRMED', 'CANCELLED'],
@@ -8100,7 +10470,7 @@
   }
 
   function renderPharmacyDashboard() {
-    if (WORKSPACE_MODE === 'doctor') return;
+    if (['doctor', 'nurse'].includes(WORKSPACE_MODE)) return;
     const activeMedicines = data.medicines.filter((medicine) => medicine.active !== false);
     const lowStock = activeMedicines.filter((medicine) => Number(medicine.quantity) <= Number(medicine.reorder))
       .sort((left, right) => Number(left.quantity) - Number(right.quantity));
@@ -8333,17 +10703,18 @@
 
   function canManageClinicServices() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('billing', 'manage');
   }
 
   function canDispensePrescriptionMedication() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'PHARMACIST'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('medication_dispensing', 'manage')
+      || staffHasPermission('pharmacy', 'manage');
   }
 
   function canAdministerMedication() {
     if (!isApiConnected()) return true;
-    return ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'NURSE'].includes(getStoredApiUser()?.role);
+    return staffHasPermission('nurse_workspace', 'manage');
   }
 
   async function confirmPrescriptionDispense(medicationId, medicineName, maximumQuantity, requestedPatientId = '', administrationMode = false) {
@@ -8353,7 +10724,7 @@
       return;
     }
     const suggestedQuantity = maximumQuantity > 0 ? maximumQuantity : 1;
-    const isNurse = administrationMode || (isApiConnected() && getStoredApiUser()?.role === 'NURSE');
+    const isNurse = administrationMode || (isApiConnected() && ['NURSE', 'RECEPTIONIST'].includes(getStoredApiUser()?.role));
     const action = isNurse ? 'given to the patient' : 'dispensed';
     const entered = window.prompt(`Enter the quantity of ${medicineName} being ${action}:`, String(suggestedQuantity));
     if (entered === null) return;
@@ -8398,7 +10769,7 @@
         id: makeId('dispense'),
         quantity,
         createdAt: new Date().toISOString(),
-        dispensedBy: { email: getStoredApiUser()?.email || 'Demo clinic staff' },
+        dispensedBy: { email: getStoredApiUser()?.email || 'Clinic staff' },
       });
       data.inventoryMovements.push({
         id: makeId('movement'),
@@ -8410,7 +10781,7 @@
         quantityAfter: medicine.quantity,
         reason: `Confirmed prescription dispensing: ${medication.name}`,
         createdAt: new Date().toISOString(),
-        recordedBy: getStoredApiUser()?.email || 'Demo clinic staff',
+        recordedBy: getStoredApiUser()?.email || 'Clinic staff',
       });
       save();
     }
@@ -8836,8 +11207,13 @@
   function getGlobalSearchMatches(query) {
     const term = query.trim().toLowerCase();
     if (!term) return [];
+    const phoneQuery = patientPhoneKey(term);
     const matches = [];
-    data.patients.filter((patient) => [patient.name, patient.code, patient.phone, patient.email].some((value) => String(value || '').toLowerCase().includes(term)))
+    data.patients.filter((patient) => {
+      const textMatch = [patient.name, patient.code, patient.email].some((value) => String(value || '').toLowerCase().includes(term));
+      const phoneMatch = phoneQuery.length >= 3 && patientPhoneKey(patient.phone).includes(phoneQuery);
+      return textMatch || phoneMatch;
+    })
       .forEach((patient) => matches.push({
         section: 'patients',
         searchId: 'patientSearch',
@@ -8847,8 +11223,11 @@
         detail: `${patient.code || 'No ID'} · ${patient.phone || 'No phone'}`,
       }));
     data.appointments.filter((appointment) => {
-      const name = patientById(appointment.patientId)?.name || '';
-      return `${name} ${appointment.doctor} ${appointment.department} ${appointment.reason}`.toLowerCase().includes(term);
+      const patient = patientById(appointment.patientId);
+      const textMatch = [patient?.name, patient?.code, appointment.doctor, appointment.department, appointment.reason]
+        .some((value) => String(value || '').toLowerCase().includes(term));
+      const phoneMatch = phoneQuery.length >= 3 && patientPhoneKey(patient?.phone).includes(phoneQuery);
+      return textMatch || phoneMatch;
     }).forEach((appointment) => {
       const name = patientById(appointment.patientId)?.name || 'Unknown patient';
       matches.push({
@@ -8889,6 +11268,7 @@
     const input = document.getElementById('globalSearch');
     const results = document.getElementById('globalSearchResults');
     const term = query.trim();
+    document.getElementById('clearGlobalSearch').classList.toggle('hidden', !term);
     if (!term) {
       results.replaceChildren();
       results.classList.add('hidden');
@@ -8909,6 +11289,17 @@
     const results = document.getElementById('globalSearchResults');
     results.classList.add('hidden');
     input.setAttribute('aria-expanded', 'false');
+    if (window.matchMedia('(max-width: 960px)').matches) {
+      document.querySelector('.global-search-wrap')?.classList.remove('search-open');
+      document.querySelector('.global-search-trigger')?.setAttribute('aria-expanded', 'false');
+      input.blur();
+    }
+  }
+
+  function openGlobalSearch() {
+    document.querySelector('.global-search-wrap')?.classList.add('search-open');
+    document.querySelector('.global-search-trigger')?.setAttribute('aria-expanded', 'true');
+    document.getElementById('globalSearch').focus();
   }
 
   function selectGlobalSearchResult(result) {
@@ -8920,6 +11311,7 @@
     field.value = result.dataset.query || '';
     ({ patientSearch: renderPatients, appointmentSearch: renderAppointments, invoiceSearch: renderInvoices, medicineSearch: renderMedicines })[searchId]();
     document.getElementById('globalSearch').value = '';
+    renderGlobalSearchResults('');
     closeGlobalSearchResults();
   }
 
@@ -9138,20 +11530,26 @@
     return ranges;
   }
   function renderAll() {
+    updateDashboardGreeting();
     updateApiStatusText();
+    document.getElementById('headerQuickAction')?.classList.toggle('hidden', !canManagePatientData());
     const hasDoctorAccess = canAccessDoctorWorkspace();
     document.getElementById('doctorWorkspaceOption')?.classList.toggle('hidden', !hasDoctorAccess);
     document.getElementById('doctorMedicinesOption')?.classList.toggle('hidden', !hasDoctorAccess);
+    document.getElementById('doctorWorkspaceNav')?.classList.toggle('hidden', !hasDoctorAccess);
+    document.getElementById('doctorDashboardNav')?.classList.toggle('hidden', !hasDoctorAccess);
     if (WORKSPACE_MODE === 'doctor') {
       setWorkspaceAccessDenied(!hasDoctorAccess);
       if (hasDoctorAccess) {
         renderDoctorWorkspace();
         renderMedicines();
+        void refreshDoctorDashboard();
       }
       return;
     }
     if (WORKSPACE_MODE === 'front-office') {
       document.getElementById('doctorWorkspaceNav')?.classList.add('hidden');
+      document.getElementById('doctorDashboardNav')?.classList.add('hidden');
     }
     toggleAppointmentApiFields();
     renderOverview();
@@ -9168,6 +11566,7 @@
     renderPatientDrafts();
     updatePatientOptions();
     renderSettings();
+    document.querySelectorAll('.table-scroll table').forEach(updateResponsiveTableLabels);
   }
 
   function updateResponsiveTableLabels(table) {
@@ -9204,6 +11603,9 @@
   async function openPatientEditor(id, draftId) {
     const form = document.getElementById('patientForm');
     resetForm(form);
+    setPatientFormSaving(form, false);
+    setPatientOptionalFields(false);
+    setPatientEmergencyFields(false);
     patientIdPreview = '';
     let patient = data.patients.find((item) => item.id === id);
     if (patient && isApiConnected()) {
@@ -9216,7 +11618,7 @@
       }
     }
     const draft = data.patientDrafts.find((item) => item.id === draftId);
-    document.getElementById('patientModalTitle').textContent = patient ? 'Edit patient record' : 'Register patient';
+    document.getElementById('patientModalTitle').textContent = patient ? 'Edit patient record' : 'New Patient Registration';
     form.elements.namedItem('id').value = patient?.id || '';
     form.elements.namedItem('draftId').value = draft?.id || '';
     const values = patient || draft;
@@ -9229,6 +11631,13 @@
     const nameParts = fullName.trim().split(/\s+/);
     if (!values?.firstName) form.elements.namedItem('firstName').value = nameParts.shift() || '';
     if (!values?.lastName) form.elements.namedItem('lastName').value = nameParts.join(' ');
+    const hasOptionalValues = [...form.querySelectorAll('[data-registration-optional] input, [data-registration-optional] select, [data-registration-optional] textarea')]
+      .some((field) => String(field.value || '').trim());
+    const hasEmergencyValues = ['emergencyContactName', 'emergencyContactRelationship', 'emergencyPhone', 'insuranceProvider', 'insuranceNumber', 'insuranceSumInsured']
+      .some((name) => String(form.elements.namedItem(name)?.value || '').trim());
+    setPatientOptionalFields(hasOptionalValues);
+    setPatientEmergencyFields(hasEmergencyValues);
+    updatePatientMedicalTagStates(form);
     document.getElementById('savePatientDraft').disabled = !!patient;
     document.getElementById('savePatientDraft').title = patient ? 'Drafts are for new patient registrations.' : '';
     document.getElementById('patientDuplicateWarning').classList.add('hidden');
@@ -9278,7 +11687,13 @@
         const draft = {
           id: existingDraftId || makeId('patient-draft'),
           ...Object.fromEntries(Object.entries(payload).map(([key, value]) => [
-            ({ fullName: 'name', mobile: 'phone', dateOfBirth: 'dob', allergies: 'notes' })[key] || key,
+            ({
+              fullName: 'name',
+              mobile: 'phone',
+              dateOfBirth: 'dob',
+              allergies: 'notes',
+              personalHistoryText: 'personalHistory',
+            })[key] || key,
             key === 'gender' ? String(value).replace(/_/g, ' ').toLowerCase().replace(/^./, (char) => char.toUpperCase()) : value,
           ])),
           createdAt: data.patientDrafts.find((item) => item.id === existingDraftId)?.createdAt || new Date().toISOString(),
@@ -9640,20 +12055,354 @@
   document.addEventListener('click', async (event) => {
     const target = event.target.closest('button,a');
     if (!target) return;
+    if (target.id === 'workspaceSwitcherToggle') {
+      const expanded = target.getAttribute('aria-expanded') === 'true';
+      target.setAttribute('aria-expanded', String(!expanded));
+      target.setAttribute('aria-label', expanded ? 'Show workspace options' : 'Hide workspace options');
+      document.getElementById('workspaceQuickLinks').classList.toggle('hidden', expanded);
+      document.getElementById('workspaceSwitcherArrow').textContent = expanded ? '⌄' : '⌃';
+      return;
+    }
+    if (target.matches('[data-finance-tab]')) {
+      setFinanceTab(target.dataset.financeTab);
+      return;
+    }
+    if (target.matches('[data-finance-page]')) {
+      const pageKey = target.dataset.financePage;
+      const currentPage = financeModuleState.pages[pageKey];
+      const nextPage = currentPage + Number(target.dataset.direction);
+      if (!Number.isInteger(nextPage) || nextPage < 1 || nextPage > financeModuleState.pageCounts[pageKey]) return;
+      financeModuleState.pages[pageKey] = nextPage;
+      try {
+        await loadFinancePanel(pageKey);
+      } catch (error) {
+        console.error(`Unable to load Finance ${pageKey} page.`, error);
+        showToast(error.message || `Unable to load ${pageKey}.`);
+      }
+      return;
+    }
+    if (target.id === 'financeAddEntryButton' || target.matches('[data-finance-open-entry]')) {
+      openFinanceEntryModal('entry');
+      return;
+    }
+    if (target.id === 'financeAddExpenseButton' || target.matches('[data-finance-open-expense]')) {
+      openFinanceEntryModal(target.closest('[data-finance-panel]')?.dataset.financePanel === 'office-expenses' ? 'office' : 'expense');
+      return;
+    }
+    if (target.id === 'financeAddAccountButton') {
+      if (!financeHasPermission('manage')) {
+        showToast('You do not have permission to manage finance accounts.');
+        return;
+      }
+      document.getElementById('financeAccountForm').reset();
+      openModal('financeAccountModal');
+      return;
+    }
+    if (target.id === 'financeAttendanceShortcut') {
+      staffModuleState.tab = 'attendance';
+      showView('team');
+      return;
+    }
+    if (target.id === 'staffAttendanceLeaveShortcut') {
+      staffModuleState.tab = 'leave';
+      showView('team');
+      return;
+    }
+    if (target.id === 'staffAttendancePayrollShortcut') {
+      financeModuleState.tab = 'payroll';
+      showView('finance');
+      return;
+    }
+    if (target.matches('[data-finance-confirm]')) {
+      try {
+        await apiRequest(`/finance/ledger/${encodeURIComponent(target.dataset.financeConfirm)}/confirm`, { method: 'PATCH' });
+        financeModuleState.accounts = await apiRequest('/finance/accounts');
+        renderFinanceAccountOptions();
+        renderFinanceAccounts();
+        await loadFinancePanel('overview');
+        if (financeModuleState.tab !== 'overview') await loadFinancePanel(financeModuleState.tab);
+        showToast('Ledger entry confirmed.');
+      } catch (error) {
+        console.error('Unable to confirm finance entry.', error);
+        showToast(error.message || 'Unable to confirm ledger entry.');
+      }
+      return;
+    }
+    if (target.matches('[data-payroll-save]')) {
+      const row = target.closest('[data-payroll-staff]');
+      const amountFor = (selector) => Number(row.querySelector(selector).value);
+      const basePay = amountFor('[data-payroll-base]');
+      const allowances = amountFor('[data-payroll-allowances]');
+      const deductions = amountFor('[data-payroll-deductions]');
+      if ([basePay, allowances, deductions].some((amount) => !Number.isFinite(amount) || amount < 0)) {
+        showToast('Enter valid non-negative salary amounts.');
+        return;
+      }
+      try {
+        await apiRequest('/finance/payroll', {
+          method: 'POST',
+          body: JSON.stringify({
+            staffId: target.dataset.payrollSave,
+            month: financeMonthValue(),
+            basePay,
+            allowances,
+            deductions,
+          }),
+        });
+        await loadFinancePanel('payroll');
+        showToast('Payroll calculation saved.');
+      } catch (error) {
+        console.error('Unable to save payroll.', error);
+        showToast(error.message || 'Unable to save payroll.');
+      }
+      return;
+    }
+    if (target.matches('[data-payroll-pay]')) {
+      openPayrollPaymentModal(target.dataset.payrollPay);
+      return;
+    }
+    if (target.matches('[data-staff-tab]')) {
+      setStaffTab(target.dataset.staffTab);
+      return;
+    }
+    if (target.id === 'staffAddButton' || target.id === 'staffAddNurseButton') {
+      if (!isApiConnected()) {
+        connectToApi();
+        return;
+      }
+      try {
+        if (!staffModuleState.roles.length) await loadStaffRoles();
+        if (target.id === 'staffAddNurseButton') {
+          const nurseRole = staffModuleState.roles.find((role) => role.systemRole === 'NURSE');
+          if (!nurseRole) throw new Error('The Nurse role is not available for this clinic.');
+          openStaffMemberModal(null, {
+            roleId: nurseRole.id,
+            jobTitle: 'Nurse',
+            department: 'Nursing',
+            loginAccess: true,
+          });
+        } else {
+          openStaffMemberModal();
+        }
+      } catch (error) {
+        showToast(error.message || 'Unable to load staff roles.');
+      }
+      return;
+    }
+    if (target.id === 'staffRefreshButton') {
+      await loadTeamStaff(true);
+      return;
+    }
+    if (target.id === 'staffPreviousPage' || target.id === 'staffNextPage') {
+      staffModuleState.currentPage += target.id === 'staffNextPage' ? 1 : -1;
+      try {
+        await loadStaffMembers();
+      } catch (error) {
+        showToast(error.message || 'Unable to load staff members.');
+      }
+      return;
+    }
+    if (target.id === 'staffAddRoleButton') {
+      if (!staffModuleState.modules.length) {
+        try {
+          await loadStaffRoles();
+        } catch (error) {
+          showToast(error.message || 'Unable to load staff roles.');
+          return;
+        }
+      }
+      openStaffRoleModal();
+      return;
+    }
+    if (target.id === 'staffRequestLeaveButton') {
+      document.getElementById('staffLeaveForm').reset();
+      openModal('staffLeaveModal');
+      return;
+    }
+    if (target.id === 'staffLeaveFilterButton') {
+      try {
+        await loadStaffLeave();
+      } catch (error) {
+        showToast(error.message || 'Unable to filter leave requests.');
+      }
+      return;
+    }
+    if (target.id === 'staffActivityFilterButton') {
+      try {
+        await loadStaffActivity();
+      } catch (error) {
+        showToast(error.message || 'Unable to load staff activity.');
+      }
+      return;
+    }
+    if (target.matches('[data-edit-staff]')) {
+      try {
+        const member = await apiRequest(`/staff/members/${encodeURIComponent(target.dataset.editStaff)}`);
+        openStaffMemberModal(member);
+      } catch (error) {
+        showToast(error.message || 'Unable to open the staff profile.');
+      }
+      return;
+    }
+    if (target.matches('[data-staff-login-reset]')) {
+      if (!window.confirm('This will end the staff member’s current sessions and pause login until they set a new password. Continue?')) {
+        return;
+      }
+      try {
+        const result = await apiRequest(
+          `/staff/members/${encodeURIComponent(target.dataset.staffLoginReset)}/login-access/reset`,
+          { method: 'POST' },
+        );
+        const invitationHandled = presentStaffInvitation(result, 'password reset');
+        void loadStaffMembers().catch((error) => {
+          console.error('Password reset was issued, but the staff directory could not be refreshed.', error);
+          showToast('Password reset was issued, but the staff directory did not refresh. Use Refresh to reload it.');
+        });
+        if (!invitationHandled) {
+          showToast('Password reset invitation created. Login will resume after the staff member sets a new password.');
+        }
+      } catch (error) {
+        console.error('Unable to reset staff login.', error);
+        showToast(error.message || 'Unable to create a password reset invitation.');
+      }
+      return;
+    }
+    if (target.matches('[data-staff-login]')) {
+      const enabled = target.dataset.enabled === 'true';
+      try {
+        const result = await apiRequest(`/staff/members/${encodeURIComponent(target.dataset.staffLogin)}/login-access`, {
+          method: 'PATCH',
+          body: JSON.stringify({ enabled: !enabled }),
+        });
+        const invitationHandled = presentStaffInvitation(result);
+        void loadStaffMembers().catch((error) => {
+          console.error('Login access changed, but the staff directory could not be refreshed.', error);
+          showToast('Login access changed, but the staff directory did not refresh. Use Refresh to reload it.');
+        });
+        if (!invitationHandled) showToast(enabled ? 'Staff login access disabled.' : 'Invitation created.');
+      } catch (error) {
+        console.error('Unable to change staff login access.', error);
+        showToast(error.message || 'Unable to change staff login access.');
+      }
+      return;
+    }
+    if (target.matches('[data-archive-staff]')) {
+      if (!window.confirm('Archive this staff member? Their login access will be disabled.')) return;
+      try {
+        await apiRequest(`/staff/members/${encodeURIComponent(target.dataset.archiveStaff)}`, { method: 'DELETE' });
+        await loadStaffMembers();
+        showToast('Staff member archived.');
+      } catch (error) {
+        showToast(error.message || 'Unable to archive staff member.');
+      }
+      return;
+    }
+    if (target.matches('[data-edit-staff-role]')) {
+      const role = staffModuleState.roles.find((item) => item.id === target.dataset.editStaffRole);
+      if (role) openStaffRoleModal(role);
+      return;
+    }
+    if (target.matches('[data-attendance-action]')) {
+      try {
+        await apiRequest(`/staff/attendance/${encodeURIComponent(target.dataset.staffId)}/${target.dataset.attendanceAction}`, { method: 'POST', body: '{}' });
+        await loadStaffAttendance();
+        showToast(target.dataset.attendanceAction === 'check-in' ? 'Attendance checked in.' : 'Attendance checked out.');
+      } catch (error) {
+        showToast(error.message || 'Unable to update attendance.');
+      }
+      return;
+    }
+    if (target.matches('[data-correct-attendance]')) {
+      const current = staffModuleState.attendance.find((entry) => entry.staffId === target.dataset.correctAttendance);
+      if (!current) return;
+      const statuses = ['PRESENT', 'ABSENT', 'LATE', 'HALF_DAY', 'ON_LEAVE'];
+      const status = window.prompt(`Correct attendance status (${statuses.join(', ')}):`, current.status);
+      if (!status || !statuses.includes(status.toUpperCase())) {
+        showToast('Choose a valid attendance status.');
+        return;
+      }
+      const notes = window.prompt('Correction notes (optional):', current.notes || '') || '';
+      try {
+        await apiRequest(`/staff/attendance/${encodeURIComponent(current.staffId)}/${document.getElementById('staffAttendanceDate').value}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: status.toUpperCase(), notes }),
+        });
+        await loadStaffAttendance();
+        showToast('Attendance corrected.');
+      } catch (error) {
+        showToast(error.message || 'Unable to correct attendance.');
+      }
+      return;
+    }
+    if (target.matches('[data-review-leave]')) {
+      const status = target.dataset.status;
+      const rejectionRemarks = status === 'REJECTED' ? window.prompt('Reason for rejecting this leave request:') : '';
+      if (status === 'REJECTED' && !rejectionRemarks?.trim()) {
+        showToast('Enter a rejection reason.');
+        return;
+      }
+      try {
+        await apiRequest(`/staff/leave/${encodeURIComponent(target.dataset.reviewLeave)}/review`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status, rejectionRemarks }),
+        });
+        await loadStaffLeave();
+        showToast(status === 'APPROVED' ? 'Leave request approved.' : 'Leave request rejected.');
+      } catch (error) {
+        showToast(error.message || 'Unable to review leave request.');
+      }
+      return;
+    }
+    if (target.matches('[data-cancel-leave]')) {
+      if (!window.confirm('Cancel this pending leave request?')) return;
+      try {
+        await apiRequest(`/staff/leave/${encodeURIComponent(target.dataset.cancelLeave)}/cancel`, { method: 'PATCH', body: '{}' });
+        await loadStaffLeave();
+        showToast('Leave request cancelled.');
+      } catch (error) {
+        showToast(error.message || 'Unable to cancel leave request.');
+      }
+      return;
+    }
+    if (target.matches('[data-leave-document]')) {
+      try {
+        const documentData = await apiRequest(`/staff/leave/${encodeURIComponent(target.dataset.leaveDocument)}/document`);
+        const link = document.createElement('a');
+        link.href = documentData.supportingDocumentData;
+        link.download = documentData.supportingDocumentName || 'leave-document';
+        link.rel = 'noopener';
+        link.click();
+      } catch (error) {
+        showToast(error.message || 'Unable to open the supporting document.');
+      }
+      return;
+    }
     if (target.matches('[data-header-popover-toggle]')) {
       const panelId = target.dataset.headerPopoverToggle;
       const shouldOpen = target.getAttribute('aria-expanded') !== 'true';
       closeHeaderPopovers();
       if (shouldOpen) {
-        if (panelId === 'notificationsPanel') renderNotificationsPanel();
+        if (panelId === 'notificationsPanel') {
+          renderNotificationsPanel();
+          void loadClinicNotifications();
+        }
         document.getElementById(panelId).classList.remove('hidden');
         target.setAttribute('aria-expanded', 'true');
       }
       return;
     }
+    if (target.id === 'headerSignOut') {
+      closeHeaderPopovers();
+      await disconnectFromApi();
+      return;
+    }
     if (target.matches('[data-header-popover-action]')) {
       closeHeaderPopovers();
       showView(target.dataset.headerPopoverAction);
+      return;
+    }
+    if (target.matches('[data-clinic-notification]')) {
+      await openClinicNotification(target.dataset.clinicNotification);
       return;
     }
     if (target.id === 'prescriptionExportCsv') {
@@ -9727,6 +12476,10 @@
       openPurchaseOrderForm();
       return;
     }
+    if (target.matches('[data-draft-low-stock]')) {
+      openLowStockPurchaseDraft();
+      return;
+    }
     if (target.id === 'addPharmacyOrderLine' || target.matches('[data-add-pharmacy-order-line]')) {
       addProcurementLine('pharmacyOrderLines', 'price');
       return;
@@ -9769,7 +12522,7 @@
             method: 'PATCH',
             body: JSON.stringify({ active }),
           });
-          await refreshLiveData();
+          scheduleLiveDataRefresh();
         } else {
           supplier.active = active;
           save();
@@ -9790,7 +12543,7 @@
             method: 'POST',
             body: '{}',
           });
-          await refreshLiveData();
+          scheduleLiveDataRefresh();
         } else {
           const order = data.purchaseOrders.find((item) => item.id === target.dataset.cancelPurchaseOrder);
           if (!order || order.status !== 'ORDERED' || order.items.some((item) => Number(item.receivedQuantity) > 0)) {
@@ -9877,6 +12630,10 @@
         await refreshDoctorDashboard();
       }
       else renderDoctorWorkspace();
+      return;
+    }
+    if (target.id === 'refreshDoctorDashboard') {
+      await refreshDoctorDashboard();
       return;
     }
     if (target.id === 'blankRegistrationForm' || target.id === 'blankConsentForm') {
@@ -10166,6 +12923,71 @@
       openModal('patientDraftsModal');
       return;
     }
+    if (target.id === 'sharePatientIntake') {
+      openPatientIntakeShare();
+      return;
+    }
+    if (target.id === 'openPatientIntakeSubmissions') {
+      await loadPatientIntakeSubmissions();
+      return;
+    }
+    if (target.matches('[data-convert-patient-intake]')) {
+      await convertPatientIntakeSubmission(target.dataset.convertPatientIntake, target);
+      return;
+    }
+    if (target.matches('[data-discard-patient-intake]')) {
+      await discardPatientIntakeSubmission(target.dataset.discardPatientIntake);
+      return;
+    }
+    if (target.id === 'copyPatientIntakeLink') {
+      try {
+        await navigator.clipboard.writeText(document.getElementById('patientIntakeLink').value);
+        showToast('Registration link copied.');
+      } catch (error) {
+        console.error('Unable to copy the patient registration link.', error);
+        showToast('Copy failed. Select the link and copy it manually.');
+      }
+      return;
+    }
+    if (target.id === 'nativeSharePatientIntake') {
+      const link = document.getElementById('patientIntakeLink').value;
+      if (!navigator.share) {
+        showToast('Link sharing is not available in this browser. Copy the link instead.');
+        return;
+      }
+      try {
+        await navigator.share({ title: 'Clinic patient pre-registration', text: 'Complete your clinic pre-registration here:', url: link });
+      } catch (error) {
+        if (error.name !== 'AbortError') {
+          console.error('Unable to share the patient registration link.', error);
+          showToast('Unable to share the registration link.');
+        }
+      }
+      return;
+    }
+    if (target.id === 'printPatientIntakeQr') {
+      const link = document.getElementById('patientIntakeLink').value;
+      const qr = document.querySelector('#patientIntakeQr img')?.src
+        || document.querySelector('#patientIntakeQr canvas')?.toDataURL('image/png');
+      if (!qr) {
+        showToast('QR code is not ready to print.');
+        return;
+      }
+      const printWindow = window.open('', '_blank');
+      if (!printWindow) {
+        showToast('Allow pop-ups to print the registration QR code.');
+        return;
+      }
+      printWindow.opener = null;
+      const image = printWindow.document.createElement('img');
+      image.src = qr;
+      image.alt = 'Clinic patient pre-registration QR code';
+      image.style.cssText = 'width:260px;height:260px;image-rendering:pixelated';
+      printWindow.document.title = 'Clinic pre-registration QR';
+      printWindow.document.body.replaceChildren(image);
+      image.addEventListener('load', () => printWindow.print(), { once: true });
+      return;
+    }
     if (target.matches('[data-load-patient-draft]')) {
       const draftId = target.dataset.loadPatientDraft;
       closeModal(document.getElementById('patientDraftsModal'));
@@ -10260,27 +13082,6 @@
     }
     if (target.matches('[data-nurse-record-administration]')) {
       openMedicationAdministration(target);
-      return;
-    }
-    if (target.matches('[data-preview-visit-bill]')) {
-      try {
-        const encounterId = target.dataset.previewVisitBill;
-        const preview = await apiRequest(`/billing/visits/${encodeURIComponent(encounterId)}/preview`, {
-          method: 'POST',
-          body: '{}',
-        });
-        const summary = preview.items.map((item) => `${item.quantity} × ${item.name}`).join('\n');
-        if (!window.confirm(`Preview bill total: ₹${Number(preview.subtotal).toFixed(2)}\n\n${summary || 'No billable items'}\n\nGenerate this invoice?`)) return;
-        await apiRequest(`/billing/visits/${encodeURIComponent(encounterId)}/generate`, {
-          method: 'POST',
-          body: JSON.stringify({}),
-        });
-        await refreshLiveData();
-        showToast('Visit invoice generated successfully.');
-      } catch (error) {
-        console.error('Unable to generate visit invoice.', error);
-        showToast(error.message || 'Unable to generate visit invoice.');
-      }
       return;
     }
     if (target.matches('[data-add-external-record]')) {
@@ -10416,27 +13217,34 @@
       if (target.id === 'patientRecordsModal') activePatientRecordsId = '';
       closeModal(target);
     }
-    if (target.id === 'workspaceSwitcherToggle') {
-      setWorkspaceSwitcherOpen(target.getAttribute('aria-expanded') !== 'true');
-      return;
-    }
     if (target.matches('[data-doctor-search-provider]')) {
       openDoctorSearch(target.dataset.doctorSearchProvider);
       return;
     }
     if (target.matches('[data-workspace-url]')) {
-      const destination = new URL(target.dataset.workspaceUrl, window.location.href);
-      if (destination.pathname === window.location.pathname && destination.search === window.location.search && destination.hash) {
-        showView(decodeURIComponent(destination.hash.slice(1)));
+      if (target.id === 'frontOfficeWorkspaceOption') {
+        if (!canAccessFrontOfficeWorkspace()) {
+          showToast('Your account does not have permission to access the Front Office.');
+          return;
+        }
+        await openFrontOfficeLogin();
         return;
       }
-      window.location.assign(destination.href);
+      if (target.id === 'adminWorkspaceOption' && !canAccessAdminWorkspace()) {
+        showToast('Your account does not have permission to access the Admin Portal.');
+        return;
+      }
+      if (target.id === 'doctorWorkspaceOption' && !canAccessDoctorWorkspace()) {
+        showToast('Your account does not have permission to access the Doctor Portal.');
+        return;
+      }
+      const destination = new URL(target.dataset.workspaceUrl, window.location.href);
+      activateWorkspace(target.dataset.workspace, decodeURIComponent(destination.hash.slice(1)));
       return;
     }
     if (target.matches('[data-go]')) showView(target.dataset.go);
     if (target.matches('.nav-link[data-section]')) { event.preventDefault(); showView(target.dataset.section); }
     if (target.id === 'sidebarToggle') setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'), true);
-    if (target.id === 'mobileMenu') document.getElementById('sidebar').classList.toggle('open');
     if (target.id === 'dismissNotice') target.closest('.notice-strip').remove();
     if (target.id === 'clearPatientHistoryFilters') {
       document.getElementById('patientHistorySearch').value = '';
@@ -10506,7 +13314,7 @@
             method: 'POST',
             body: JSON.stringify({ operation: 'RECEIVED', quantity: change, reason: 'Stock received from dashboard' }),
           });
-          await refreshLiveData();
+          scheduleLiveDataRefresh();
           showToast(`${item.name} stock updated.`);
         } catch (error) {
           console.error(error);
@@ -10553,7 +13361,7 @@
             method: 'POST',
             body: JSON.stringify({ operation: 'RECEIVE', quantity: change, reason: 'Stock received from dashboard' }),
           });
-          await refreshLiveData();
+          scheduleLiveDataRefresh();
           showToast(`${medicine.name} stock updated.`);
         } catch (error) {
           console.error(error);
@@ -10573,7 +13381,7 @@
               method: 'PATCH',
               body: JSON.stringify({ status: 'CANCELLED' }),
             });
-            await refreshLiveData();
+            scheduleLiveDataRefresh();
             showToast('Appointment cancelled.');
           } catch (error) {
             console.error(error);
@@ -10682,41 +13490,62 @@
       || form.dataset.saveAction === 'assign';
     delete form.dataset.saveAction;
     if (isApiConnected()) {
-      if (submitButton) submitButton.disabled = true;
+      setPatientFormSaving(form, true);
       try {
+        const patientPayload = apiPatientPayload(fields);
+        if (!id) {
+          patientPayload.duplicateConfirmed = Boolean(
+            form.querySelector('#patientDuplicateConfirmed')?.checked,
+          );
+        }
         const savedPatient = await apiRequest(id ? `/patients/${encodeURIComponent(id)}` : '/patients', {
           method: id ? 'PATCH' : 'POST',
-          body: JSON.stringify(apiPatientPayload(fields)),
+          body: JSON.stringify(patientPayload),
         });
-        const refreshed = await hydrateFromApi();
-        renderAll();
-        if (!refreshed) throw new Error('Patient was saved, but updated clinic data could not be reloaded. Refresh the patient list before continuing.');
-        if (draftId) {
-          try {
-            await apiRequest(`/patients/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' });
-            data.patientDrafts = data.patientDrafts.filter((draft) => draft.id !== draftId);
-            renderPatients();
-            renderPatientDrafts();
-          } catch (error) {
-            console.error('Patient saved, but the completed registration draft could not be removed.', error);
-            showToast('Patient saved. The old draft could not be removed; delete it from Drafts.');
-          }
+        const normalizedPatient = normalizeApiPatient(savedPatient);
+        const savedPatientIndex = data.patients.findIndex((patient) => patient.id === normalizedPatient.id);
+        if (savedPatientIndex >= 0) data.patients[savedPatientIndex] = normalizedPatient;
+        else data.patients.unshift(normalizedPatient);
+        if (!id && patientDashboardStats) {
+          patientDashboardStats = {
+            ...patientDashboardStats,
+            totalPatients: Number(patientDashboardStats.totalPatients || 0) + 1,
+            newPatientsThisMonth: Number(patientDashboardStats.newPatientsThisMonth || 0)
+              + (String(savedPatient.createdAt || '').slice(0, 7) === dateKey(today).slice(0, 7) ? 1 : 0),
+          };
         }
+        renderPatients();
+        renderOverview();
+        updatePatientOptions();
         closeModal(document.getElementById('patientModal'));
+        if (draftId) {
+          void apiRequest(`/patients/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' })
+            .then(() => {
+              data.patientDrafts = data.patientDrafts.filter((draft) => draft.id !== draftId);
+              renderPatients();
+              renderPatientDrafts();
+            })
+            .catch((error) => {
+              console.error('Patient saved, but the completed registration draft could not be removed.', error);
+              showToast('Patient saved. The old draft could not be removed; delete it from Drafts.');
+            });
+        }
         if (assignAfterSave && savedPatient.id) {
           showToast(id ? 'Patient record updated. Opening doctor assignment.' : 'Patient registered. Opening doctor assignment.');
           await openCheckInModal(savedPatient.id);
         } else if (continueAfterSave && savedPatient.id) {
           showToast(id ? 'Patient record updated. Opening the patient profile.' : 'Patient registered. Opening the patient profile.');
           await openPatientProfile(savedPatient.id);
+        } else if (!id) {
+          showPatientRegistrationSuccess(normalizeApiPatient(savedPatient));
         } else {
-          showToast(id ? 'Patient record updated.' : 'Patient registered.');
+          showToast('Patient record updated.');
         }
       } catch (error) {
         console.error(error);
         showToast(error.message || 'Unable to save patient record.');
       } finally {
-        if (submitButton) submitButton.disabled = false;
+        setPatientFormSaving(form, false);
       }
       return;
     }
@@ -10727,6 +13556,9 @@
       name: patientFullNameFromFields(fields),
       phone: String(fields.get('phone')).trim(),
       dob: String(fields.get('dob') || ''),
+      ageAtRegistration: fields.get('dob') || !fields.get('ageAtRegistration')
+        ? null
+        : Number(fields.get('ageAtRegistration')),
       gender: String(fields.get('gender') || 'Unspecified'),
       email: String(fields.get('email') || '').trim(),
       bloodGroup: String(fields.get('bloodGroup') || ''),
@@ -10736,6 +13568,7 @@
       medicalHistory: String(fields.get('medicalHistory') || '').trim(),
       surgicalHistory: String(fields.get('surgicalHistory') || '').trim(),
       familyHistory: String(fields.get('familyHistory') || '').trim(),
+      personalHistory: String(fields.get('personalHistory') || '').trim(),
       currentMedications: String(fields.get('currentMedications') || '').trim(),
       city: String(fields.get('city') || '').trim(),
       state: String(fields.get('state') || '').trim(),
@@ -10772,12 +13605,17 @@
       openModal('patientProfileModal');
       renderPatientProfile(patient);
     } else {
-      showToast(current ? 'Patient record updated.' : 'Patient registered.');
+      if (current) showToast('Patient record updated.');
+      else showPatientRegistrationSuccess(patient);
     }
   });
 
   document.getElementById('externalMedicalRecordForm').addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (!canManagePatientHistory()) {
+      showToast('Your account does not have permission to update clinical records.');
+      return;
+    }
     const form = event.currentTarget;
     const fields = new FormData(form);
     const patientId = String(fields.get('patientId') || '');
@@ -10946,12 +13784,12 @@
             body: JSON.stringify(payload),
           });
         }
-        await refreshLiveData();
+        scheduleLiveDataRefresh();
         closeModal(document.getElementById('medicineModal'));
         showToast(id ? 'Medicine details updated.' : 'Medicine added to inventory.');
       } catch (error) {
         console.error(error);
-        await refreshLiveData();
+        scheduleLiveDataRefresh();
         showToast(error.message || 'Unable to save medicine details.');
       }
       return;
@@ -11003,6 +13841,96 @@
       }
     }
     save(); renderAll(); closeModal(document.getElementById('medicineModal')); showToast(current ? 'Medicine details updated.' : 'Medicine added to inventory.');
+  });
+
+  document.getElementById('importMedicineRateListButton').addEventListener('click', async () => {
+    const button = document.getElementById('importMedicineRateListButton');
+    button.disabled = true;
+    try {
+      await openMedicineRateImport();
+    } catch (error) {
+      console.error('Unable to prepare the medicine rate-list import.', error);
+      showToast(error.message || 'Unable to prepare the medicine import.');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById('medicineRateImportForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = document.getElementById('confirmMedicineRateImportButton');
+    const ready = medicineRateImportPreviewRows.filter((row) => !row.exists);
+    if (!ready.length) return;
+
+    button.disabled = true;
+    button.textContent = 'Importing…';
+    try {
+      let createdCount = 0;
+      let skippedCount = medicineRateImportPreviewRows.length - ready.length;
+      if (isApiConnected()) {
+        const result = await apiRequest('/medicines/import', {
+          method: 'POST',
+          body: JSON.stringify({
+            items: ready.map(({ item }) => ({
+              name: item.name,
+              productSize: item.productSize,
+              purchasePrice: item.latestRate,
+              sellingPrice: item.mrp,
+              sourceInvoiceRef: item.sourceInvoiceRef,
+              sourceRateCount: new Set(item.sourceRateHistory.map((entry) => entry.rate)).size,
+              sourceRateHistory: item.sourceRateHistory,
+            })),
+          }),
+        });
+        if (!Array.isArray(result?.created) || !Array.isArray(result?.skipped)) {
+          throw new Error('The clinic API returned an invalid medicine import result.');
+        }
+        createdCount = result.created.length;
+        skippedCount += result.skipped.length;
+        scheduleLiveDataRefresh();
+      } else {
+        const existing = new Set(data.medicines.map(medicineRateImportKey));
+        for (const { item } of ready) {
+          const key = medicineRateImportKey({ name: item.name, productSize: item.productSize });
+          if (existing.has(key)) {
+            skippedCount += 1;
+            continue;
+          }
+          data.medicines.push({
+            id: makeId('medicine'),
+            name: item.name,
+            category: '',
+            brand: '',
+            manufacturer: '',
+            productSize: item.productSize,
+            supplier: '',
+            batch: '',
+            expiry: '',
+            quantity: 0,
+            reorder: 10,
+            cost: item.latestRate,
+            price: item.mrp,
+            sourceInvoiceRef: item.sourceInvoiceRef,
+            sourceRateCount: new Set(item.sourceRateHistory.map((entry) => entry.rate)).size,
+            sourceRateHistory: item.sourceRateHistory,
+            active: true,
+            createdAt: new Date().toISOString(),
+          });
+          existing.add(key);
+          createdCount += 1;
+        }
+        save();
+        renderAll();
+      }
+
+      closeModal(document.getElementById('medicineRateImportModal'));
+      showToast(`${createdCount} medicine${createdCount === 1 ? '' : 's'} imported; ${skippedCount} skipped.`);
+    } catch (error) {
+      console.error('Unable to import the medicine rate list.', error);
+      showToast(error.message || 'Unable to import the medicine rate list.');
+      button.disabled = false;
+      button.textContent = `Import ${ready.length} items`;
+    }
   });
 
   document.getElementById('supplierForm').addEventListener('submit', async (event) => {
@@ -11102,7 +14030,7 @@
           }),
         });
         closeModal(document.getElementById('checkInModal'));
-        await refreshLiveData();
+        scheduleLiveDataRefresh();
         showToast(`Patient checked in with token ${queueEntry.tokenNumber}.`);
         return;
       }
@@ -11197,7 +14125,7 @@
             reason: String(fields.get('reason') || '').trim(),
           }),
         });
-        await refreshLiveData();
+        scheduleLiveDataRefresh();
         closeModal(document.getElementById('appointmentModal'));
         showToast('Appointment scheduled.');
       } catch (error) {
@@ -11379,15 +14307,17 @@
           body: JSON.stringify(payload),
         });
         const createdInvoice = normalizeApiInvoice(created);
-        const refreshed = await hydrateFromApi();
-        const invoice = refreshed ? data.invoices.find((item) => item.id === createdInvoice.id) || createdInvoice : createdInvoice;
-        if (!data.invoices.some((item) => item.id === invoice.id)) data.invoices.push(invoice);
+        const invoiceIndex = data.invoices.findIndex((item) => item.id === createdInvoice.id);
+        if (invoiceIndex >= 0) data.invoices[invoiceIndex] = createdInvoice;
+        else data.invoices.push(createdInvoice);
+        const invoice = createdInvoice;
         clearPharmacyPosCheckout();
         renderAll();
         closeModal(document.getElementById('invoiceModal'));
         showView('billing');
         showToast('Invoice saved. Opening print preview.');
         setTimeout(() => printBillingDocument(invoice, 'invoice'), 250);
+        scheduleLiveDataRefresh();
       } catch (error) {
         console.error(error);
         showToast(error.message || 'Unable to save invoice.');
@@ -11476,14 +14406,16 @@
           }),
         });
         const updatedInvoice = normalizeApiInvoice(updated);
-        const refreshed = await hydrateFromApi();
-        const currentInvoice = refreshed ? data.invoices.find((item) => item.id === updatedInvoice.id) || updatedInvoice : updatedInvoice;
-        if (!data.invoices.some((item) => item.id === currentInvoice.id)) data.invoices.push(currentInvoice);
+        const invoiceIndex = data.invoices.findIndex((item) => item.id === updatedInvoice.id);
+        if (invoiceIndex >= 0) data.invoices[invoiceIndex] = updatedInvoice;
+        else data.invoices.push(updatedInvoice);
+        const currentInvoice = updatedInvoice;
         const payment = updatedInvoice.payments[updatedInvoice.payments.length - 1] || null;
         renderAll();
         closeModal(document.getElementById('paymentModal'));
         showToast('Payment recorded. Opening receipt print preview.');
         setTimeout(() => printBillingDocument(currentInvoice, 'receipt', payment), 250);
+        scheduleLiveDataRefresh();
       } catch (error) {
         console.error(error);
         showToast(error.message || 'Unable to record payment.');
@@ -11584,6 +14516,7 @@
             practitionerName: String(settings.practitioner || '').trim(),
             registrationNumber: String(settings.registration || '').trim(),
             taxId: String(settings.taxId || '').trim(),
+            timezone: String(settings.timezone || 'Asia/Kolkata').trim(),
             currency: String(settings.currency || 'INR').trim(),
             invoiceFooter: String(settings.invoiceFooter || '').trim(),
             ...(canManageClinicSettings() ? { vitalReferenceRanges } : {}),
@@ -11626,12 +14559,17 @@
 
   document.getElementById('apiConnectButton')?.addEventListener('click', connectToApi);
   document.getElementById('doctorApiConnectButton')?.addEventListener('click', connectToApi);
+  document.getElementById('headerApiSignIn')?.addEventListener('click', () => {
+    document.querySelectorAll('.header-popover').forEach((popover) => popover.classList.add('hidden'));
+    connectToApi();
+  });
   const disconnectFromApi = async () => {
     await apiRequest('/auth/logout', { method: 'POST' }, true).catch(() => {});
     clearApiSession();
+    clinicConnectionState.authentication = 'unauthenticated';
     data = loadData();
     renderAll();
-    showToast('Disconnected from the live API and returned to local demo mode.');
+    showToast('Disconnected from the clinic API. Existing browser-local records are read-only and are not synced.');
   };
   document.getElementById('apiDisconnectButton')?.addEventListener('click', disconnectFromApi);
   document.getElementById('doctorApiDisconnectButton')?.addEventListener('click', disconnectFromApi);
@@ -11657,13 +14595,19 @@
   document.getElementById('patientNextPage')?.addEventListener('click', () => { patientDirectoryPage += 1; renderPatients(); });
   document.getElementById('closePatientPreview')?.addEventListener('click', () => document.getElementById('patientPreviewDrawer').classList.add('hidden'));
   document.getElementById('patientForm').addEventListener('input', (event) => {
+    if (event.target.name === 'ageAtRegistration') delete event.target.dataset.calculatedFromDob;
     if (['firstName', 'phone'].includes(event.target.name)) {
       event.target.dataset.touched = 'true';
       updatePatientIdentityValidity(event.currentTarget);
     }
     if (['firstName', 'lastName', 'phone', 'dob'].includes(event.target.name)) {
       updatePatientDuplicateWarning();
+    }
+    if (['firstName', 'lastName', 'phone', 'dob', 'ageAtRegistration'].includes(event.target.name)) {
       updatePatientRegistrationPreview();
+    }
+    if (['notes', 'medicalHistory', 'familyHistory', 'personalHistory'].includes(event.target.name)) {
+      updatePatientMedicalTagStates(event.currentTarget);
     }
   });
   document.getElementById('patientForm').addEventListener('change', (event) => {
@@ -11672,10 +14616,14 @@
       updatePatientIdentityValidity(event.currentTarget);
     }
     if (['firstName', 'lastName', 'phone', 'dob'].includes(event.target.name)) updatePatientDuplicateWarning();
-    if (event.target.name === 'dob') updatePatientRegistrationPreview();
+    if (['dob', 'ageAtRegistration'].includes(event.target.name)) updatePatientRegistrationPreview();
+    if (['notes', 'medicalHistory', 'familyHistory', 'personalHistory'].includes(event.target.name)) {
+      updatePatientMedicalTagStates(event.currentTarget);
+    }
   });
   document.getElementById('patientPhotoFile').addEventListener('change', async (event) => {
-    const file = event.currentTarget.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     try {
       document.getElementById('patientPhotoCaption').textContent = 'Optimizing photo…';
@@ -11683,15 +14631,68 @@
         await optimizePatientPhoto(file);
       updatePatientRegistrationPreview();
     } catch (error) {
-      event.currentTarget.value = '';
+      input.value = '';
       showToast(error.message || 'Unable to process the selected photo.');
       updatePatientRegistrationPreview();
     }
+  });
+  const patientPhotoDropzone = document.getElementById('patientPhotoDropzone');
+  patientPhotoDropzone.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    patientPhotoDropzone.classList.add('is-dragging');
+  });
+  patientPhotoDropzone.addEventListener('dragleave', (event) => {
+    if (!patientPhotoDropzone.contains(event.relatedTarget)) patientPhotoDropzone.classList.remove('is-dragging');
+  });
+  patientPhotoDropzone.addEventListener('drop', async (event) => {
+    event.preventDefault();
+    patientPhotoDropzone.classList.remove('is-dragging');
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) return;
+    try {
+      document.getElementById('patientPhotoCaption').textContent = 'Optimizing photo…';
+      document.getElementById('patientForm').elements.namedItem('profilePhotoDataUrl').value =
+        await optimizePatientPhoto(file);
+      document.getElementById('patientPhotoFile').value = '';
+      updatePatientRegistrationPreview();
+    } catch (error) {
+      showToast(error.message || 'Unable to process the dropped photo.');
+      updatePatientRegistrationPreview();
+    }
+  });
+  patientPhotoDropzone.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    document.getElementById('patientPhotoFile').click();
   });
   document.getElementById('removePatientPhoto').addEventListener('click', () => {
     document.getElementById('patientForm').elements.namedItem('profilePhotoDataUrl').value = '';
     document.getElementById('patientPhotoFile').value = '';
     updatePatientRegistrationPreview();
+  });
+  document.getElementById('togglePatientOptionalFields').addEventListener('click', (event) => {
+    setPatientOptionalFields(event.currentTarget.getAttribute('aria-expanded') !== 'true');
+  });
+  document.getElementById('togglePatientEmergencyFields').addEventListener('click', (event) => {
+    setPatientEmergencyFields(event.currentTarget.getAttribute('aria-expanded') !== 'true');
+  });
+  document.getElementById('patientForm').addEventListener('click', (event) => {
+    const tag = event.target.closest('[data-patient-medical-tag]');
+    if (tag) togglePatientMedicalTag(tag, event.currentTarget);
+  });
+  document.getElementById('viewRegisteredPatient').addEventListener('click', async (event) => {
+    const patientId = event.currentTarget.dataset.patientId;
+    closeModal(document.getElementById('patientRegistrationSuccess'));
+    if (patientId) await openPatientProfile(patientId);
+  });
+  document.getElementById('registerAnotherPatient').addEventListener('click', () => {
+    closeModal(document.getElementById('patientRegistrationSuccess'));
+    openPatientEditor();
+  });
+  document.getElementById('goToPatientList').addEventListener('click', () => {
+    closeModal(document.getElementById('patientRegistrationSuccess'));
+    showView('patients');
+    renderPatients();
   });
   document.getElementById('savePatientDraft').addEventListener('click', savePatientDraft);
   ['patientHistorySearch', 'patientHistoryFrom', 'patientHistoryTo', 'patientHistoryDoctor', 'patientHistoryType', 'patientHistoryStatus', 'patientHistoryContent'].forEach((id) => {
@@ -11701,6 +14702,18 @@
     });
   });
   document.getElementById('appointmentSearch').addEventListener('input', renderAppointments);
+  ['appointmentDateFrom', 'appointmentDateTo', 'appointmentDoctorFilter', 'appointmentStatusFilter', 'appointmentDepartmentFilter'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', renderAppointments);
+  });
+  document.getElementById('clearAppointmentFilters').addEventListener('click', () => {
+    document.getElementById('appointmentSearch').value = '';
+    document.getElementById('appointmentDateFrom').value = '';
+    document.getElementById('appointmentDateTo').value = '';
+    document.getElementById('appointmentDoctorFilter').value = '';
+    document.getElementById('appointmentStatusFilter').value = '';
+    document.getElementById('appointmentDepartmentFilter').value = '';
+    renderAppointments();
+  });
   document.getElementById('doctorQueueSearch').addEventListener('input', renderDoctorWorkspace);
   document.getElementById('nurseIntakeForm').addEventListener('input', updateNurseIntakeBmi);
   document.getElementById('nurseIntakeForm').addEventListener('change', updateNurseIntakeBmi);
@@ -11826,13 +14839,17 @@
           storageInstructions: input.storage,
           ...(!current ? { quantity: input.quantity } : {}),
         };
-        await apiRequest(`/consumables${current ? `/${encodeURIComponent(id)}` : ''}`, {
+        const savedConsumable = await apiRequest(`/consumables${current ? `/${encodeURIComponent(id)}` : ''}`, {
           method: current ? 'PATCH' : 'POST',
           body: JSON.stringify(apiInput),
         });
-        const refreshed = await hydrateFromApi();
-        if (!refreshed) throw new Error('Supply saved, but inventory could not be refreshed.');
+        const normalizedConsumable = normalizeApiConsumable(savedConsumable);
+        if (!normalizedConsumable.category) normalizedConsumable.category = input.category;
+        const existingIndex = data.consumables.findIndex((item) => item.id === normalizedConsumable.id);
+        if (existingIndex >= 0) data.consumables[existingIndex] = normalizedConsumable;
+        else data.consumables.push(normalizedConsumable);
         renderAll();
+        scheduleLiveDataRefresh();
       } catch (error) {
         console.error('Unable to save clinical supply.', error);
         showToast(error.message || 'Unable to save clinical supply.');
@@ -11909,7 +14926,7 @@
             }),
           });
         }
-        await refreshLiveData();
+        scheduleLiveDataRefresh();
         renderAll();
         closeModal(document.getElementById('consumableUseModal'));
         showToast(billToPatient ? `${item.name} usage recorded and added to the patient invoice.` : `${item.name} usage recorded for ${patient.name}.`);
@@ -12086,6 +15103,13 @@
   document.getElementById('globalSearch').addEventListener('input', (event) => {
     renderGlobalSearchResults(event.currentTarget.value);
   });
+  document.querySelector('.global-search-trigger').addEventListener('click', openGlobalSearch);
+  document.getElementById('clearGlobalSearch').addEventListener('click', () => {
+    const input = document.getElementById('globalSearch');
+    input.value = '';
+    renderGlobalSearchResults('');
+    input.focus();
+  });
   document.getElementById('globalSearch').addEventListener('keydown', (event) => {
     const results = [...document.querySelectorAll('#globalSearchResults [data-global-search-result]')];
     const selectedIndex = results.findIndex((result) => result.getAttribute('aria-selected') === 'true');
@@ -12103,7 +15127,7 @@
     }
   });
   document.addEventListener('keydown', (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); document.getElementById('globalSearch').focus(); }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openGlobalSearch(); }
     if (event.key === 'Escape') {
       document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((modal) => {
         if (modal.id === 'consultationPrescriptionModal') requestCloseConsultationPrescription();
@@ -12121,7 +15145,7 @@
     const storedScaleNumber = Number(storedScale);
     let fontScale = Number.isFinite(storedScaleNumber) && storedScaleNumber >= 0.1 && storedScaleNumber <= 2
       ? Math.round(storedScaleNumber * 10) / 10
-      : 1;
+      : 1.2;
     const applyFontSize = (persist) => {
       document.documentElement.style.setProperty('--app-font-scale', fontScale.toFixed(1));
       fontSizeValue.textContent = `${Math.round(fontScale * 100)}%`;
@@ -12144,15 +15168,19 @@
     applyFontSize(false);
 
     const fullscreenToggle = document.getElementById('fullscreenToggle');
+    const loginFullscreenToggle = document.getElementById('cskLoginFullscreen');
+    const fullscreenToggles = [fullscreenToggle, loginFullscreenToggle].filter(Boolean);
     const updateFullscreenToggle = () => {
       const isFullscreen = Boolean(document.fullscreenElement);
       const label = isFullscreen ? 'Exit full screen' : 'Enter full screen';
-      fullscreenToggle.setAttribute('aria-label', label);
-      fullscreenToggle.setAttribute('title', label);
-      fullscreenToggle.setAttribute('aria-pressed', String(isFullscreen));
+      fullscreenToggles.forEach((toggle) => {
+        toggle.setAttribute('aria-label', label);
+        toggle.setAttribute('title', label);
+        toggle.setAttribute('aria-pressed', String(isFullscreen));
+      });
     };
     document.addEventListener('fullscreenchange', updateFullscreenToggle);
-    fullscreenToggle.addEventListener('click', async () => {
+    fullscreenToggles.forEach((toggle) => toggle.addEventListener('click', async () => {
       try {
         if (document.fullscreenElement) {
           await document.exitFullscreen();
@@ -12164,29 +15192,211 @@
       } catch (error) {
         showToast(`Could not change full screen: ${error.message || 'Please try again.'}`);
       }
-    });
+    }));
     updateFullscreenToggle();
+  }
+
+  document.getElementById('activityRefreshButton')?.addEventListener('click', () => {
+    activityModuleState.page = 1;
+    void loadActivityMonitor().catch((error) => showToast(error.message || 'Unable to refresh activity records.'));
+  });
+  document.getElementById('activityFilterButton')?.addEventListener('click', () => {
+    activityModuleState.page = 1;
+    void loadActivityMonitor().catch((error) => showToast(error.message || 'Unable to filter activity records.'));
+  });
+  document.getElementById('activitySearch')?.addEventListener('input', () => {
+    activityModuleState.page = 1;
+    void loadActivityMonitor().catch((error) => showToast(error.message || 'Unable to search activity records.'));
+  });
+  document.getElementById('activityPreviousPage')?.addEventListener('click', () => {
+    activityModuleState.page = Math.max(1, activityModuleState.page - 1);
+    void loadActivityMonitor();
+  });
+  document.getElementById('activityNextPage')?.addEventListener('click', () => {
+    activityModuleState.page = Math.min(activityModuleState.pages, activityModuleState.page + 1);
+    void loadActivityMonitor();
+  });
+  document.getElementById('activityTableBody')?.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-audit-detail]');
+    if (!button) return;
+    try {
+      const detail = await apiRequest(`/audit/${encodeURIComponent(button.dataset.auditDetail)}`);
+      const changes = detail.changeDetails?.map((change) =>
+        `${change.fieldName}: ${JSON.stringify(change.previousValue ?? null)} -> ${JSON.stringify(change.newValue ?? null)}`
+      ).join('\n');
+      window.alert([
+        `Action: ${detail.action}`,
+        `Employee: ${detail.employeeName || detail.user?.email || 'System'} (${detail.employeeId || detail.user?.staffProfile?.employeeId || '—'})`,
+        `Module: ${detail.module || detail.resource}`,
+        `Record: ${detail.resourceId || '—'}`,
+        `Time: ${new Date(detail.createdAt).toLocaleString()}`,
+        `Result: ${detail.result}`,
+        changes ? `Changes:\n${changes}` : 'No structured field changes recorded.',
+      ].join('\n'));
+    } catch (error) {
+      showToast(error.message || 'Unable to open activity details.');
+    }
+  });
+
+  async function checkClinicConnections() {
+    if (connectionCheckPromise) return connectionCheckPromise;
+    connectionCheckPromise = (async () => {
+      clinicConnectionState.api = 'checking';
+      clinicConnectionState.database = 'checking';
+      clinicConnectionState.authentication = 'checking';
+      updateApiStatusText();
+
+      try {
+        const liveness = await fetchWithTimeout(`${API_BASE_URL.replace(/\/api\/?$/, '')}/api/health`, {
+          credentials: 'include',
+        }, 8000);
+        if (!liveness.ok) throw new Error('API health check failed');
+        clinicConnectionState.api = 'connected';
+      } catch (error) {
+        clinicConnectionState.api = 'disconnected';
+        clinicConnectionState.database = 'disconnected';
+        console.warn('Clinic API is unavailable.', error);
+        return false;
+      }
+
+      try {
+        const readiness = await fetchWithTimeout(`${API_BASE_URL.replace(/\/api\/?$/, '')}/api/health/ready`, {
+          credentials: 'include',
+        }, 8000);
+        clinicConnectionState.database = readiness.ok ? 'connected' : 'disconnected';
+      } catch {
+        clinicConnectionState.database = 'disconnected';
+      }
+
+      try {
+        const restored = await restoreApiSession();
+        clinicConnectionState.authentication = restored ? 'authenticated' : 'unauthenticated';
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          clinicConnectionState.authentication = 'session-expired';
+        } else {
+          clinicConnectionState.authentication = 'unauthenticated';
+        }
+        console.warn('Unable to restore the clinic session.', error);
+      }
+      updateApiStatusText();
+      return clinicConnectionState.api === 'connected';
+    })();
+    try {
+      return await connectionCheckPromise;
+    } finally {
+      connectionCheckPromise = null;
+    }
   }
 
   async function initializeApp() {
     initializeDisplayOptions();
-    const homeSection = WORKSPACE_MODE === 'doctor' ? 'doctor'
-      : WORKSPACE_MODE === 'front-office' ? 'patients' : 'overview';
-    document.querySelector('.brand').setAttribute('href', `#${homeSection}`);
-    if (getStoredApiToken()) {
-      await hydrateFromApi();
+    bindLoginGate();
+    updateWorkspacePortalOptions();
+    updateDashboardGreeting();
+    await checkClinicConnections();
+    if (!getStoredApiToken()) {
+      try {
+        const setup = await apiRequest('/auth/setup/status', { method: 'POST' }, false);
+        if (setup.setupRequired) {
+          connectToApi();
+          bindLoginGate();
+          return;
+        }
+      } catch (error) {
+        console.warn('Unable to check first-time clinic setup.', error);
+      }
+      bindLoginGate();
+      showLoginGate();
+      window.setInterval(updateDashboardGreeting, 60_000);
+      return;
     }
+    const roles = new Set(getEffectiveApiRoles());
+    const roleMismatch = isAdminDoctorPortalMode()
+      ? !hasAdminDoctorOnlyRoles([...roles])
+      : WORKSPACE_MODE === 'front-office' && !hasNurseOnlyRoles([...roles]);
+    if (roleMismatch) {
+      try {
+        await apiRequest('/auth/logout', { method: 'POST' }, false);
+      } catch (error) {
+        console.error('Unable to sign out a session that does not match the selected sign-in portal.', error);
+      }
+      clearApiSession();
+      const loginError = document.getElementById('cskLoginGateError');
+      if (loginError) {
+        loginError.textContent = WORKSPACE_MODE === 'admin-doctor'
+          ? 'Only Admin or Doctor accounts can use this sign-in. Choose Front Office + Nurse for a dedicated Nurse or Receptionist account.'
+          : 'Only dedicated Nurse or Receptionist accounts can sign in to Front Office + Nurse.';
+        loginError.classList.remove('hidden');
+      }
+      window.setInterval(updateDashboardGreeting, 60_000);
+      return;
+    }
+    const homeSection = WORKSPACE_MODE === 'admin' ? 'overview'
+      : WORKSPACE_MODE === 'doctor' ? 'doctor'
+      : WORKSPACE_MODE === 'nurse' ? 'nurse'
+        : WORKSPACE_MODE === 'front-office' ? 'patients' : 'overview';
+    document.querySelector('.brand').setAttribute('href', `#${homeSection}`);
+    if (!await hydrateFromApi()) {
+      clearApiSession();
+      return;
+    }
+    hideLoginGate();
+    const isAdmin = ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN'].some((role) => roles.has(role));
+    const requestedAdminWorkspace = ['admin', 'doctor', 'front-office', 'nurse'].includes(WORKSPACE_MODE)
+      ? WORKSPACE_MODE
+      : 'admin';
+    const requiredWorkspace = isAdmin
+      ? requestedAdminWorkspace
+      : roles.has('DOCTOR') ? 'doctor'
+        : roles.has('NURSE') || roles.has('RECEPTIONIST')
+          ? (WORKSPACE_MODE === 'front-office' ? 'front-office' : 'nurse')
+          : '';
+    if (requiredWorkspace) {
+      if (WORKSPACE_MODE !== requiredWorkspace) {
+        const section = requiredWorkspace === 'admin' ? 'overview'
+          : requiredWorkspace === 'front-office' ? 'patients' : requiredWorkspace;
+        activateWorkspace(requiredWorkspace, section);
+        window.setInterval(updateDashboardGreeting, 60_000);
+        return;
+      }
+      notifyParentWorkspace(requiredWorkspace);
+    }
+    applyRoleNavigationVisibility();
     renderAll();
     if (WORKSPACE_MODE !== 'front-office') {
       startDoctorQueuePolling();
       void refreshDoctorRealtimeConfiguration();
     }
     bindAppointmentPatientSearch();
-    const defaultSection = WORKSPACE_MODE === 'front-office' ? 'patients'
-      : WORKSPACE_MODE === 'doctor' ? 'doctor' : '';
-    const initialSection = window.location.hash.slice(1) || defaultSection;
-    if (document.getElementById(initialSection)?.classList.contains('view')) showView(initialSection);
+    const requestedSection = window.location.hash.slice(1);
+    const initialSection = requestedSection && canViewClinicSection(requestedSection)
+      ? requestedSection
+      : getWorkspaceHome();
+    if (initialSection) showView(initialSection);
+    else setWorkspaceAccessDenied(true);
+    window.setInterval(updateDashboardGreeting, 60_000);
   }
 
+  document.getElementById('clinicFormOptionList')?.addEventListener('change', renderClinicFormOptionEditor);
+  document.getElementById('clinicFormOptionAddForm')?.addEventListener('submit', addClinicFormOption);
+  document.getElementById('clinicFormOptionsBody')?.addEventListener('input', (event) => {
+    if (event.target.matches('[data-clinic-form-option-field]')) updateClinicFormOptionFromInput(event.target);
+  });
+  document.getElementById('clinicFormOptionsBody')?.addEventListener('change', (event) => {
+    if (event.target.matches('[data-clinic-form-option-active]')) updateClinicFormOptionFromInput(event.target);
+  });
+  document.getElementById('clinicFormOptionsBody')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-clinic-form-option-move]');
+    if (button) moveClinicFormOption(button);
+  });
+  document.getElementById('saveClinicFormOptions')?.addEventListener('click', saveClinicFormOptions);
+
   void initializeApp();
+  window.addEventListener('hashchange', () => {
+    const section = window.location.hash.slice(1);
+    if (section && document.getElementById(section)?.classList.contains('view')) {
+      showView(section);
+    }
+  });
 })();

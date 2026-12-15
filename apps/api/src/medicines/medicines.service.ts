@@ -15,6 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   AdjustMedicineStockDto,
   CreateMedicineDto,
+  ImportMedicineItemDto,
   ListMedicinesQueryDto,
   ListStockMovementsQueryDto,
   StockOperation,
@@ -115,6 +116,99 @@ export class MedicinesService {
     return { ...medicine, lowStock: medicine.quantity <= medicine.reorderLevel };
   }
 
+  async importRateList(user: AuthenticatedUser, items: ImportMedicineItemDto[]) {
+    const normalize = (value: string | null | undefined) => (value ?? '').trim().toLocaleLowerCase();
+    const seen = new Set<string>();
+    for (const item of items) {
+      const key = `${normalize(item.name)}\u0000${normalize(item.productSize)}`;
+      if (seen.has(key)) {
+        throw new BadRequestException(`The import contains the same item more than once: ${item.name}.`);
+      }
+      seen.add(key);
+    }
+
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const existing = await transaction.medicine.findMany({
+          where: {
+            clinicId: user.clinicId,
+            OR: [...new Set(items.map((item) => normalize(item.name)))].map((name) => ({
+              name: { equals: name, mode: 'insensitive' as const },
+            })),
+          },
+          select: { name: true, productSize: true },
+        });
+        const existingKeys = new Set(
+          existing.map((medicine) => `${normalize(medicine.name)}\u0000${normalize(medicine.productSize)}`),
+        );
+        const created: Array<{ id: string; name: string; productSize: string | null }> = [];
+        const skipped: Array<{ name: string; productSize: string | null; reason: string }> = [];
+
+        for (const item of items) {
+          const name = item.name.trim();
+          const productSize = item.productSize?.trim() || null;
+          const key = `${normalize(name)}\u0000${normalize(productSize)}`;
+          if (existingKeys.has(key)) {
+            skipped.push({ name, productSize, reason: 'Item already exists in this clinic.' });
+            continue;
+          }
+
+          const medicine = await transaction.medicine.create({
+            data: {
+              clinicId: user.clinicId,
+              name,
+              productSize,
+              quantity: 0,
+              reorderLevel: 10,
+              purchasePrice: new Prisma.Decimal(item.purchasePrice),
+              sellingPrice: new Prisma.Decimal(item.sellingPrice),
+            },
+            select: { id: true, name: true, productSize: true },
+          });
+          created.push(medicine);
+          existingKeys.add(key);
+
+          await writeAuditLog(transaction, {
+            clinicId: user.clinicId,
+            userId: user.sub,
+            action: 'MEDICINE_CREATED',
+            resource: 'medicine',
+            resourceId: medicine.id,
+            metadata: {
+              source: 'spreadsheet_rate_list_import',
+              openingQuantity: 0,
+              sourceInvoiceRef: item.sourceInvoiceRef ?? '',
+              sourceRateCount: item.sourceRateCount ?? item.sourceRateHistory?.length ?? 1,
+              sourceRateHistory: (item.sourceRateHistory ?? []).map((rate) => ({
+                rate: rate.rate,
+                invoiceRef: rate.invoiceRef,
+              })),
+            },
+          });
+        }
+
+        await writeAuditLog(transaction, {
+          clinicId: user.clinicId,
+          userId: user.sub,
+          action: 'MEDICINE_RATE_LIST_IMPORTED',
+          resource: 'medicine',
+          metadata: {
+            received: items.length,
+            created: created.length,
+            skipped: skipped.length,
+          },
+        });
+
+        return { created, skipped, received: items.length };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw new ConflictException('Inventory changed during import. Refresh the list and retry.');
+      }
+      throw error;
+    }
+  }
+
   async update(user: AuthenticatedUser, id: string, input: UpdateMedicineDto) {
     if (input.name !== undefined && !input.name.trim()) {
       throw new BadRequestException('Medicine name cannot be empty.');
@@ -123,7 +217,6 @@ export class MedicinesService {
     const medicine = await this.prisma.$transaction(async (transaction) => {
       const existing = await transaction.medicine.findFirst({
         where: { id, clinicId: user.clinicId },
-        select: { id: true },
       });
       if (!existing) {
         throw new NotFoundException('Medicine not found.');
@@ -163,6 +256,15 @@ export class MedicinesService {
         resource: 'medicine',
         resourceId: id,
         metadata: { fields: Object.keys(input) },
+        changeDetails: Object.entries(input)
+          .filter(([, value]) => value !== undefined)
+          .map(([fieldName, value]) => ({
+            recordType: 'medicine',
+            recordId: id,
+            fieldName,
+            previousValue: existing[fieldName as keyof typeof existing] as unknown as Prisma.InputJsonValue,
+            newValue: value as unknown as Prisma.InputJsonValue,
+          })),
       });
       return updated;
     });
