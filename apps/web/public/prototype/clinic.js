@@ -7245,7 +7245,6 @@
     const complaints = String(fields.get('complaints') || '').trim();
     const selectedPast = [...document.querySelectorAll('[data-history-chips="past"] .clinical-chip.active')].map((chip) => chip.textContent.trim());
     const selectedHabits = [...document.querySelectorAll('[data-history-chips="habits"] .clinical-chip.active')].map((chip) => chip.textContent.trim());
-    const diagnosisStatus = document.querySelector('[data-clinical-menu="diagnosisStatus"]')?.textContent.trim();
     const clinicalNotes = [
       selectedPast.length ? `Past illness: ${selectedPast.join(', ')}` : '',
       selectedHabits.length ? `Habits: ${selectedHabits.join(', ')}` : '',
@@ -7253,7 +7252,6 @@
       String(fields.get('surgicalHistory') || '').trim() ? `Surgical/obstetric: ${String(fields.get('surgicalHistory')).trim()}` : '',
       String(fields.get('currentMedication') || '').trim() ? `Current medication: ${String(fields.get('currentMedication')).trim()}` : '',
       String(fields.get('otherNotes') || '').trim() ? `Other notes: ${String(fields.get('otherNotes')).trim()}` : '',
-      diagnosisStatus ? `Diagnosis status: ${diagnosisStatus}` : '',
     ].filter(Boolean).join('\n');
     const advice = String(fields.get('advice') || '').trim();
     const dietaryAdvice = String(fields.get('dietaryAdvice') || '').trim();
@@ -7275,7 +7273,7 @@
         : {}),
       visitDate: String(fields.get('visitDate') || ''),
       doctorName: String(fields.get('doctorName') || '').trim(),
-      diagnosisName: [String(fields.get('diagnosisName') || '').trim(), String(fields.get('diagnosisIcd') || '').trim() !== 'ICD-10' ? String(fields.get('diagnosisIcd') || '').trim() : ''].filter(Boolean).join(' — '),
+      diagnosisName: getClinicalDiagnosisPayload(),
       symptoms: [complaints ? `Complaints: ${complaints}` : '', ...symptomRows].filter(Boolean).join('\n'),
       clinicalObservations: String(fields.get('clinicalObservations') || '').trim(),
       doctorNotes,
@@ -7290,6 +7288,73 @@
       investigations,
       ...(Object.values(referral).some(Boolean) ? { referral } : {}),
     };
+  }
+
+  const CLINICAL_DIAGNOSIS_CATALOG = [
+    { code: '1C110', name: 'Bacterial meningitis', system: 'ICD-11' },
+    { code: 'I10', name: 'Essential hypertension', system: 'ICD-10' },
+    { code: 'E11.9', name: 'Type 2 diabetes mellitus', system: 'ICD-10' },
+    { code: 'J06.9', name: 'Acute upper respiratory infection', system: 'ICD-10' },
+    { code: 'J18.9', name: 'Pneumonia, unspecified', system: 'ICD-10' },
+    { code: 'J45.909', name: 'Unspecified asthma', system: 'ICD-10' },
+    { code: 'R50.9', name: 'Fever, unspecified', system: 'ICD-10' },
+    { code: 'A09', name: 'Infectious gastroenteritis', system: 'ICD-10' },
+    { code: 'K29.70', name: 'Gastritis, unspecified', system: 'ICD-10' },
+    { code: 'K30', name: 'Functional dyspepsia', system: 'ICD-10' },
+    { code: 'N39.0', name: 'Urinary tract infection', system: 'ICD-10' },
+    { code: 'M54.5', name: 'Low back pain', system: 'ICD-10' },
+    { code: 'R10.4', name: 'Abdominal pain, unspecified', system: 'ICD-10' },
+    { code: 'G43.909', name: 'Migraine, unspecified', system: 'ICD-10' },
+    { code: 'H10.9', name: 'Conjunctivitis, unspecified', system: 'ICD-10' },
+    { code: 'L23.9', name: 'Allergic dermatitis', system: 'ICD-10' },
+    { code: 'B34.9', name: 'Viral infection, unspecified', system: 'ICD-10' },
+    { code: 'R05', name: 'Cough', system: 'ICD-10' },
+    { code: 'R51', name: 'Headache', system: 'ICD-10' },
+    { code: 'R07.9', name: 'Chest pain, unspecified', system: 'ICD-10' },
+    { code: 'I20.9', name: 'Angina pectoris, unspecified', system: 'ICD-10' },
+    { code: 'K21.9', name: 'Gastro-esophageal reflux disease', system: 'ICD-10' },
+    { code: 'N18.9', name: 'Chronic kidney disease, unspecified', system: 'ICD-10' },
+    { code: 'J20.9', name: 'Acute bronchitis, unspecified', system: 'ICD-10' },
+    { code: 'J02.9', name: 'Acute pharyngitis, unspecified', system: 'ICD-10' },
+  ];
+
+  function getClinicalDiagnosisPayload() {
+    return [...document.querySelectorAll('.clinical-diagnosis-row')].map((row) => {
+      const name = row.querySelector('[name="diagnosisName"]')?.value.trim();
+      const code = row.querySelector('[name="diagnosisIcd"]')?.value.trim();
+      const status = row.querySelector('[data-clinical-menu="diagnosisStatus"]')?.textContent.trim();
+      const details = [name || code, code && name ? code : '', status ? `[${status}]` : ''].filter(Boolean);
+      return details.join(' — ');
+    }).filter(Boolean).join('\n');
+  }
+
+  function renderClinicalDiagnosisSuggestions(input) {
+    const row = input.closest('.clinical-diagnosis-row');
+    if (!row) return;
+    const results = row.querySelector('.clinical-diagnosis-results');
+    const query = input.value.trim().toLocaleLowerCase();
+    const matches = CLINICAL_DIAGNOSIS_CATALOG.filter((diagnosis) =>
+      !query ||
+      diagnosis.name.toLocaleLowerCase().includes(query) ||
+      diagnosis.code.toLocaleLowerCase().includes(query)
+    ).slice(0, 8);
+    results.innerHTML = matches.length
+      ? matches.map((diagnosis) => `
+          <button type="button" class="clinical-diagnosis-option" data-diagnosis-code="${escapeHtml(diagnosis.code)}">
+            <span><b>${escapeHtml(diagnosis.name)}</b><small>${escapeHtml(diagnosis.system)} · ${escapeHtml(diagnosis.code)}</small></span>
+            <span class="clinical-diagnosis-code">${escapeHtml(diagnosis.code)}</span>
+          </button>
+        `).join('')
+      : '<div class="clinical-diagnosis-empty">No catalog match — enter manually</div>';
+    results.classList.remove('hidden');
+  }
+
+  function selectClinicalDiagnosis(row, code) {
+    const diagnosis = CLINICAL_DIAGNOSIS_CATALOG.find((entry) => entry.code === code);
+    if (!diagnosis) return;
+    row.querySelector('[name="diagnosisName"]').value = diagnosis.name;
+    row.querySelector('[name="diagnosisIcd"]').value = diagnosis.code;
+    row.querySelector('.clinical-diagnosis-results').classList.add('hidden');
   }
 
   function saveLocalConsultationPrescription(patientId, payload) {
@@ -12080,6 +12145,10 @@
 
   document.addEventListener('input', (event) => {
     const input = event.target;
+    if (input.matches('.clinical-diagnosis-row [name="diagnosisName"], .clinical-diagnosis-row [name="diagnosisIcd"]')) {
+      renderClinicalDiagnosisSuggestions(input);
+      return;
+    }
     const row = input.closest('.rx-medication-row');
     if (!row) return;
     if (input.matches('.rx-tablet-medicine [name="name"]')) {
@@ -12114,6 +12183,17 @@
 
   document.addEventListener('keydown', (event) => {
     const input = event.target;
+    if (input.matches('.clinical-diagnosis-row [name="diagnosisName"], .clinical-diagnosis-row [name="diagnosisIcd"]')) {
+      const row = input.closest('.clinical-diagnosis-row');
+      const results = row.querySelector('.clinical-diagnosis-results');
+      const firstOption = results.querySelector('[data-diagnosis-code]');
+      if (event.key === 'Enter' && firstOption) {
+        event.preventDefault();
+        selectClinicalDiagnosis(row, firstOption.dataset.diagnosisCode);
+      }
+      if (event.key === 'Escape') results.classList.add('hidden');
+      return;
+    }
     if (!input.matches('.rx-tablet-medicine [name="name"]')) return;
     const row = input.closest('.rx-medication-row');
     const list = row.querySelector('.rx-medicine-autocomplete');
@@ -12147,6 +12227,10 @@
   document.addEventListener('click', async (event) => {
     const target = event.target.closest('button,a');
     if (!target) return;
+    if (target.matches('[data-diagnosis-code]')) {
+      selectClinicalDiagnosis(target.closest('.clinical-diagnosis-row'), target.dataset.diagnosisCode);
+      return;
+    }
     if (target.id === 'workspaceSwitcherToggle') {
       const expanded = target.getAttribute('aria-expanded') === 'true';
       target.setAttribute('aria-expanded', String(!expanded));
@@ -12661,12 +12745,14 @@
       return;
     }
     if (target.matches('[data-clinical-menu]')) {
-      const panel = document.querySelector(`[data-clinical-menu-panel="${target.dataset.clinicalMenu}"]`);
+      const panel = target.closest('.clinical-diagnosis-row, .clinical-symptom-row')
+        ?.querySelector(`[data-clinical-menu-panel="${target.dataset.clinicalMenu}"]`);
       if (panel) panel.classList.toggle('hidden');
       return;
     }
     if (target.matches('[data-select-option]')) {
-      const trigger = document.querySelector(`[data-clinical-menu="${target.dataset.menuTarget}"]`);
+      const trigger = target.closest('.clinical-diagnosis-row, .clinical-symptom-row')
+        ?.querySelector(`[data-clinical-menu="${target.dataset.menuTarget}"]`);
       if (trigger) trigger.textContent = target.dataset.selectOption;
       target.closest('.clinical-menu')?.classList.add('hidden');
       return;
@@ -12678,7 +12764,9 @@
     }
     if (target.matches('[data-clear-diagnosis]')) {
       const row = target.closest('.clinical-diagnosis-row');
-      row?.querySelectorAll('input').forEach((input) => { input.value = input.name === 'diagnosisIcd' ? 'ICD-10' : ''; });
+      row?.querySelectorAll('input').forEach((input) => { input.value = ''; });
+      const status = row?.querySelector('[data-clinical-menu="diagnosisStatus"]');
+      if (status) status.textContent = 'Provisional';
       return;
     }
     if (target.matches('[data-add-symptom]')) {
@@ -12688,7 +12776,14 @@
     }
     if (target.matches('[data-add-diagnosis]')) {
       const row = document.querySelector('.clinical-diagnosis-row');
-      if (row) row.insertAdjacentHTML('afterend', `<div class="clinical-diagnosis-row">${row.innerHTML}</div>`);
+      if (row) {
+        const clone = row.cloneNode(true);
+        clone.querySelector('[name="diagnosisName"]').value = '';
+        clone.querySelector('[name="diagnosisIcd"]').value = '';
+        clone.querySelector('[data-clinical-menu="diagnosisStatus"]').textContent = 'Provisional';
+        clone.querySelector('.clinical-diagnosis-results').classList.add('hidden');
+        row.after(clone);
+      }
       return;
     }
     if (target.matches('[data-add-allergy]')) {

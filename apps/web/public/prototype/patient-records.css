@@ -1146,6 +1146,73 @@
   grid-template-columns: 1fr 110px 120px 32px;
 }
 
+.clinical-diagnosis-name-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.clinical-diagnosis-results {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 55;
+  width: min(560px, calc(100vw - 48px));
+  max-height: 260px;
+  padding: 6px;
+  border: 1px solid #d9e4e9;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 14px 34px rgba(16, 39, 68, .18);
+  overflow: auto;
+}
+
+.clinical-diagnosis-option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: #fff;
+  color: #30465f;
+  text-align: left;
+}
+
+.clinical-diagnosis-option:hover,
+.clinical-diagnosis-option:focus {
+  background: #edf8f5;
+}
+
+.clinical-diagnosis-option span:first-child {
+  min-width: 0;
+}
+
+.clinical-diagnosis-option b,
+.clinical-diagnosis-option small {
+  display: block;
+}
+
+.clinical-diagnosis-option small {
+  margin-top: 3px;
+  color: #718096;
+  font-size: 9px;
+}
+
+.clinical-diagnosis-code {
+  flex: 0 0 auto;
+  color: #087864;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.clinical-diagnosis-empty {
+  padding: 10px 12px;
+  color: #718096;
+  font-size: 10px;
+}
+
 .diagnosis-section .clinical-add-button {
   margin-top: 12px;
 }
@@ -1756,13 +1823,13 @@
 
 @media (min-width: 821px) {
   #consultationPrescriptionModal {
-    left: 254px;
+    left: calc(254px * var(--app-font-scale, 1));
   }
 }
 
 @media (min-width: 821px) and (max-width: 1120px) {
   #consultationPrescriptionModal {
-    left: 220px;
+    left: calc(220px * var(--app-font-scale, 1));
   }
 }
 
@@ -3428,7 +3495,7 @@ body:not(.workspace-doctor):not(.workspace-front-office) .fullscreen-button {
 
 body.workspace-doctor .sidebar .nav-caption,
 body.workspace-doctor .sidebar-bottom,
-body.workspace-doctor .sidebar .navigation .nav-link:not(#doctorWorkspaceNav) {
+body.workspace-doctor .sidebar .navigation .nav-link:not(#doctorWorkspaceNav):not(#doctorDashboardNav):not([data-section="prescriptions"]):not([data-section="pharmacy"]) {
   display: none !important;
 }
 
@@ -3444,7 +3511,18 @@ body.workspace-doctor .top-actions {
   gap: 10px;
 }
 
-body.workspace-doctor .view:not(#doctor):not(#pharmacy) {
+body.workspace-doctor .view:not(#doctor):not(#doctor-dashboard):not(#pharmacy) {
+  display: none !important;
+}
+
+body.workspace-nurse .sidebar-bottom,
+body.workspace-nurse .sidebar .help-card,
+body.workspace-nurse .top-actions .global-search-wrap,
+body.workspace-nurse .top-actions .notification-button {
+  display: none !important;
+}
+
+body.workspace-nurse .view:not(#nurse):not(#patients):not(#appointments):not(#prescriptions):not(#pharmacy) {
   display: none !important;
 }
 
@@ -3663,7 +3741,7 @@ section.workspace-access-denied .button {
   }
 
   body.sidebar-collapsed #consultationPrescriptionModal {
-    left: 76px;
+    left: calc(76px * var(--app-font-scale, 1));
   }
 }
 
@@ -3811,7 +3889,18 @@ section.workspace-access-denied .button {
   gap: 8px;
 }
 
-.checkin-unit-field > label:first-child {
+.checkin-unit-field > #checkInHeightFeetFields,
+.checkin-unit-field > .field-help,
+.checkin-unit-field > [data-vital-status] {
+  grid-column: 1 / -1;
+}
+
+.checkin-unit-field > #checkInHeightCmFields > label,
+.checkin-unit-field > #checkInHeightFeetFields > label {
+  width: 100%;
+}
+
+.checkin-unit-field > #checkInHeightFeetFields {
   grid-column: 1 / -1;
 }
 
