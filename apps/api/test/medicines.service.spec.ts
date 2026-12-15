@@ -66,11 +66,11 @@ describe('MedicinesService rate-list import', () => {
     const transaction = {
       medicine: {
         findMany: jest.fn().mockResolvedValue([{ name: 'bandage-10 cm', productSize: "10'S" }]),
-        create: jest.fn().mockResolvedValue({
+        createManyAndReturn: jest.fn().mockResolvedValue([{
           id: '00000000-0000-4000-8000-000000000004',
           name: 'CEFTOPIN 1GM INJ',
           productSize: "1'S",
-        }),
+        }]),
       },
       auditLog: {
         create: jest.fn().mockResolvedValue({ id: 'audit-id' }),
@@ -98,8 +98,12 @@ describe('MedicinesService rate-list import', () => {
       skipped: [{ name: 'BANDAGE-10 CM', productSize: "10'S", reason: 'Item already exists in this clinic.' }],
       received: 2,
     });
-    expect(transaction.medicine.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ quantity: 0, purchasePrice: expect.anything(), sellingPrice: expect.anything() }),
+    expect(transaction.medicine.createManyAndReturn).toHaveBeenCalledWith(expect.objectContaining({
+      data: [expect.objectContaining({
+        quantity: 0,
+        purchasePrice: expect.anything(),
+        sellingPrice: expect.anything(),
+      })],
     }));
     expect(transaction.auditLog.createMany).toHaveBeenCalledWith({
       data: [expect.objectContaining({

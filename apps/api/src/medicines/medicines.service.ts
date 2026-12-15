@@ -144,6 +144,7 @@ export class MedicinesService {
         const created: Array<{ id: string; name: string; productSize: string | null }> = [];
         const skipped: Array<{ name: string; productSize: string | null; reason: string }> = [];
         const itemAuditLogs: Prisma.AuditLogCreateManyInput[] = [];
+        const pendingItems: ImportMedicineItemDto[] = [];
 
         for (const item of items) {
           const name = item.name.trim();
@@ -154,38 +155,55 @@ export class MedicinesService {
             continue;
           }
 
-          const medicine = await transaction.medicine.create({
-            data: {
+          pendingItems.push(item);
+          existingKeys.add(key);
+        }
+
+        if (pendingItems.length) {
+          const medicines = await transaction.medicine.createManyAndReturn({
+            data: pendingItems.map((item) => ({
               clinicId: user.clinicId,
-              name,
-              productSize,
+              name: item.name.trim(),
+              productSize: item.productSize?.trim() || null,
               quantity: 0,
               reorderLevel: 10,
               purchasePrice: new Prisma.Decimal(item.purchasePrice),
               sellingPrice: new Prisma.Decimal(item.sellingPrice),
-            },
+            })),
             select: { id: true, name: true, productSize: true },
           });
-          created.push(medicine);
-          existingKeys.add(key);
+          created.push(...medicines);
 
-          itemAuditLogs.push({
-            clinicId: user.clinicId,
-            userId: user.sub,
-            action: 'MEDICINE_CREATED',
-            resource: 'medicine',
-            resourceId: medicine.id,
-            metadata: {
-              source: 'spreadsheet_rate_list_import',
-              openingQuantity: 0,
-              sourceInvoiceRef: item.sourceInvoiceRef ?? '',
-              sourceRateCount: item.sourceRateCount ?? item.sourceRateHistory?.length ?? 1,
-              sourceRateHistory: (item.sourceRateHistory ?? []).map((rate) => ({
-                rate: rate.rate,
-                invoiceRef: rate.invoiceRef,
-              })),
-            },
-          });
+          const sourceItems = new Map<string, ImportMedicineItemDto>();
+          for (const item of pendingItems) {
+            sourceItems.set(
+              `${normalize(item.name)}\u0000${normalize(item.productSize)}`,
+              item,
+            );
+          }
+          for (const medicine of medicines) {
+            const item = sourceItems.get(
+              `${normalize(medicine.name)}\u0000${normalize(medicine.productSize)}`,
+            );
+            if (!item) continue;
+            itemAuditLogs.push({
+              clinicId: user.clinicId,
+              userId: user.sub,
+              action: 'MEDICINE_CREATED',
+              resource: 'medicine',
+              resourceId: medicine.id,
+              metadata: {
+                source: 'spreadsheet_rate_list_import',
+                openingQuantity: 0,
+                sourceInvoiceRef: item.sourceInvoiceRef ?? '',
+                sourceRateCount: item.sourceRateCount ?? item.sourceRateHistory?.length ?? 1,
+                sourceRateHistory: (item.sourceRateHistory ?? []).map((rate) => ({
+                  rate: rate.rate,
+                  invoiceRef: rate.invoiceRef,
+                })),
+              },
+            });
+          }
         }
 
         if (itemAuditLogs.length) {
