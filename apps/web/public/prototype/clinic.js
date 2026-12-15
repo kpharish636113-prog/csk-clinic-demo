@@ -11759,20 +11759,36 @@
 
   function invoiceItemChoices() {
     return [
-      { value: 'consultation', label: 'Consultation', searchText: 'consultation' },
+      {
+        value: 'consultation',
+        label: 'Consultation',
+        name: 'Consultation',
+        price: '₹150',
+        stock: '—',
+        searchText: 'consultation',
+      },
       ...data.clinicServices.filter((service) => service.active !== false).map((service) => ({
         value: `service:${service.id}`,
         label: `${service.name} · ${money(service.price)}`,
+        name: service.name,
+        price: money(service.price),
+        stock: 'Service',
         searchText: `${service.name} service`,
       })),
       ...data.medicines.filter((medicine) => medicine.active !== false).map((medicine) => ({
         value: medicine.id,
         label: `${medicine.name} · ${money(medicine.price)} · ${Number(medicine.quantity)} in stock`,
+        name: medicine.name,
+        price: money(medicine.price),
+        stock: `${Number(medicine.quantity)} in stock`,
         searchText: `${medicine.name} medicine`,
       })),
       ...data.consumables.filter((supply) => supply.active !== false).map((supply) => ({
         value: `consumable:${supply.id}`,
         label: `${supply.category} · ${supply.name} · ${money(supply.price)} · ${Number(supply.quantity)} in stock`,
+        name: `${supply.category} · ${supply.name}`,
+        price: money(supply.price),
+        stock: `${Number(supply.quantity)} in stock`,
         searchText: `${supply.category} ${supply.name} supply`,
       })),
     ];
@@ -11796,7 +11812,9 @@
     results.innerHTML = matches.length
       ? matches.map((choice) => `
           <button type="button" class="line-product-option" data-choice="${escapeHtml(choice.value)}">
-            ${escapeHtml(choice.label)}
+            <span class="line-product-option-name">${escapeHtml(choice.name)}</span>
+            <span class="line-product-option-price">${escapeHtml(choice.price)}</span>
+            <span class="line-product-option-stock">${escapeHtml(choice.stock)}</span>
           </button>
         `).join('')
       : '<div class="line-product-empty">No matching items</div>';
