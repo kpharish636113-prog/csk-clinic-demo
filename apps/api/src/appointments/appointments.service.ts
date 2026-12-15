@@ -770,7 +770,14 @@ export class AppointmentsService {
         clinicId: user.clinicId,
         ...(user.role === UserRole.DOCTOR ? { doctorId: user.sub } : {}),
       },
-      select: { id: true, status: true, appointmentId: true },
+      select: {
+        id: true,
+        status: true,
+        appointmentId: true,
+        tokenNumber: true,
+        patient: { select: { id: true, fullName: true } },
+        doctor: { select: { id: true, email: true } },
+      },
     });
     if (!queueToken) throw new NotFoundException('Queue entry not found.');
 
@@ -892,6 +899,22 @@ export class AppointmentsService {
               status: 'OPEN',
             },
             data: { status: 'CLOSED' },
+          });
+        }
+
+        if (status === QueueTokenStatus.COMPLETED) {
+          await transaction.notification.create({
+            data: {
+              clinicId: user.clinicId,
+              userId: null,
+              type: 'VISIT_COMPLETED',
+              title: 'Doctor completed visit',
+              message: `${queueToken.patient.fullName} · Token T${queueToken.tokenNumber} · Visit completed by ${queueToken.doctor.email}.`,
+              priority: NotificationPriority.NORMAL,
+              resourceType: 'queue_token',
+              resourceId: queueToken.id,
+              dedupeKey: `visit-completed:${queueToken.id}`,
+            },
           });
         }
 

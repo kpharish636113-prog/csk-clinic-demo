@@ -205,6 +205,52 @@ describe('AppointmentsService patient queue', () => {
     expect(transaction.patientEncounter.updateMany).not.toHaveBeenCalled();
   });
 
+  it('creates a clinic-wide visit-completed notification', async () => {
+    const queueEntry = {
+      id: 'queue-1',
+      status: QueueTokenStatus.COMPLETED,
+      encounter: { id: 'visit-1' },
+    };
+    const transaction = {
+      queueToken: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(queueEntry),
+      },
+      appointment: { updateMany: jest.fn() },
+      patientEncounter: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      notification: { create: jest.fn().mockResolvedValue({ id: 'notification-1' }) },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
+    };
+    const prisma = {
+      queueToken: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'queue-1',
+          status: QueueTokenStatus.IN_CONSULTATION,
+          appointmentId: null,
+          tokenNumber: 7,
+          patient: { id: patientId, fullName: 'Test Patient' },
+          doctor: { id: doctorId, email: 'doctor@example.test' },
+        }),
+      },
+      $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
+    } as unknown as PrismaService;
+
+    await expect(new AppointmentsService(prisma).updateQueueStatus(
+      { ...user, role: 'DOCTOR', sub: doctorId },
+      'queue-1',
+      QueueTokenStatus.COMPLETED,
+    )).resolves.toEqual(queueEntry);
+    expect(transaction.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: null,
+        type: 'VISIT_COMPLETED',
+        resourceType: 'queue_token',
+        resourceId: 'queue-1',
+        dedupeKey: 'visit-completed:queue-1',
+      }),
+    });
+  });
+
   it('checks in a booked appointment exactly once', async () => {
     const appointmentId = '00000000-0000-4000-8000-000000000005';
     const transaction = {
