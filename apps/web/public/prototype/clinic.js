@@ -28,6 +28,82 @@
       ? 'front-office'
       : 'admin-doctor';
   }
+
+  function updateConsultationSafetyWarnings() {
+    const panel = document.getElementById('consultationSafetyPanel');
+    const summary = document.getElementById('consultationSafetySummary');
+    const target = document.getElementById('consultationSafetyWarnings');
+    if (!panel || !summary || !target) return;
+    const warnings = [];
+    const form = document.getElementById('consultationPrescriptionForm');
+    const patientId = String(form.elements.namedItem('patientId')?.value || '');
+    const patient = patientById(patientId);
+    const allergies = String(patient?.knownAllergies || patient?.allergies || '').trim();
+    if (allergies) {
+      warnings.push({
+        level: 'high',
+        text: `Known allergies: ${allergies}. Review before prescribing.`,
+      });
+    }
+    const rows = [...document.querySelectorAll(
+      '[data-rx-rows="tablets"] .rx-medication-row, [data-rx-rows="injections"] .rx-medication-row',
+    )];
+    const nameCounts = new Map();
+    rows.forEach((row) => {
+      const nameInput = row.querySelector('.rx-medicine-name [name="name"]');
+      const name = String(nameInput?.value || '').trim();
+      const normalized = name.toLocaleLowerCase();
+      if (!normalized) return;
+      nameCounts.set(normalized, (nameCounts.get(normalized) || 0) + 1);
+      const medicineId = String(row.querySelector('[name="medicineId"]')?.value || '');
+      const medicine = medicineId
+        ? data.medicines.find((item) => item.id === medicineId && item.active !== false)
+        : null;
+      if (medicineId && !medicine) {
+        warnings.push({ level: 'high', text: `${name} is no longer available in inventory.` });
+        return;
+      }
+      if (medicine) {
+        const stock = Number(medicine.quantity || 0);
+        const requested = Number(row.querySelector('[name="quantity"]')?.value || 0);
+        if (stock <= 0) {
+          warnings.push({ level: 'high', text: `${name} has no stock available.` });
+        } else if (requested > stock) {
+          warnings.push({
+            level: 'medium',
+            text: `${name} requires ${requested} units, but only ${stock} are in stock.`,
+          });
+        }
+      } else {
+        const source = row.dataset.catalogSource;
+        warnings.push({
+          level: source === 'global' ? 'medium' : 'medium',
+          text: source === 'global'
+            ? `${name} is from the global catalog and is not linked to inventory.`
+            : `${name} is a custom/unlinked medicine. Confirm the name and availability.`,
+        });
+      }
+    });
+    nameCounts.forEach((count, name) => {
+      if (count > 1) {
+        warnings.push({
+          level: 'high',
+          text: `${name} appears ${count} times. Check for duplicate medicines.`,
+        });
+      }
+    });
+    const uniqueWarnings = [...new Map(warnings.map((warning) => [
+      `${warning.level}:${warning.text}`,
+      warning,
+    ])).values()];
+    panel.classList.toggle('hidden', uniqueWarnings.length === 0);
+    summary.textContent = uniqueWarnings.length
+      ? `${uniqueWarnings.length} item${uniqueWarnings.length === 1 ? '' : 's'} need review`
+      : 'No safety warnings';
+    target.innerHTML = uniqueWarnings.map((warning) =>
+      `<div class="consultation-safety-warning ${warning.level}"><span>${warning.level === 'high' ? '!' : 'i'}</span><p>${escapeHtml(warning.text)}</p></div>`
+    ).join('');
+  }
   const STAFF_PERMISSION_ACTIONS = ['view', 'create', 'edit', 'delete', 'manage'];
   const CLINIC_FORM_OPTION_LISTS = {
     allergies: { label: 'Known allergies', patientField: 'notes' },
@@ -4098,6 +4174,180 @@
     showToast(next.includes(medicineId) ? 'Medicine added to favourites.' : 'Medicine removed from favourites.');
   }
 
+  const DOCTOR_CLINICAL_TEMPLATES = [
+    {
+      id: 'essential-hypertension',
+      name: 'Essential hypertension',
+      diagnosisName: 'Essential hypertension',
+      diagnosisIcd: 'I10',
+      status: 'Provisional',
+      complaints: 'High blood pressure',
+      symptoms: ['Headache — 2 days — Mild'],
+      observations: 'Blood pressure recorded. Assess cardiovascular risk and adherence.',
+      advice: 'Low-salt diet, regular exercise, monitor blood pressure daily.',
+      dietaryAdvice: 'Reduce salt and oily foods. Avoid tobacco.',
+      followUpDays: 7,
+      investigations: [{ category: 'Blood test', name: 'Renal function test' }],
+      medicines: [],
+    },
+    {
+      id: 'acute-uri',
+      name: 'Acute upper respiratory infection',
+      diagnosisName: 'Acute upper respiratory infection',
+      diagnosisIcd: 'J06.9',
+      status: 'Provisional',
+      complaints: 'Cough, fever, cold',
+      symptoms: ['Cough — 3 days — Moderate', 'Fever — 2 days — Mild'],
+      observations: 'Upper respiratory symptoms. Check hydration and oxygen saturation.',
+      advice: 'Rest, adequate fluids, review if fever persists or breathing difficulty develops.',
+      dietaryAdvice: 'Warm fluids and light diet.',
+      followUpDays: 3,
+      investigations: [],
+      medicines: [
+        { name: 'Paracetamol', dosage: '500 mg', frequency: '1-0-1', durationDays: 3, instructions: 'After food', foodTiming: 'After Food (PC)' },
+        { name: 'Cetirizine', dosage: '10 mg', frequency: '0-0-1', durationDays: 3, instructions: 'After food', foodTiming: 'After Food (PC)' },
+      ],
+    },
+    {
+      id: 'type-2-diabetes',
+      name: 'Type 2 diabetes mellitus',
+      diagnosisName: 'Type 2 diabetes mellitus',
+      diagnosisIcd: 'E11.9',
+      status: 'Provisional',
+      complaints: 'High blood sugar',
+      symptoms: ['Increased thirst — 1 week — Moderate'],
+      observations: 'Review glucose readings, dietary habits and medication adherence.',
+      advice: 'Monitor blood sugar, maintain activity and follow the prescribed medication.',
+      dietaryAdvice: 'Avoid sugary drinks. Use balanced low-glycemic meals.',
+      followUpDays: 14,
+      investigations: [{ category: 'Blood test', name: 'HbA1c' }, { category: 'Blood test', name: 'Fasting blood sugar' }],
+      medicines: [],
+    },
+    {
+      id: 'fever',
+      name: 'Fever evaluation',
+      diagnosisName: 'Fever, unspecified',
+      diagnosisIcd: 'R50.9',
+      status: 'Provisional',
+      complaints: 'Fever',
+      symptoms: ['Fever — 2 days — Moderate'],
+      observations: 'Assess fever pattern, hydration, source of infection and warning signs.',
+      advice: 'Hydration, temperature monitoring, return for persistent fever or warning signs.',
+      dietaryAdvice: 'Light diet and frequent fluids.',
+      followUpDays: 2,
+      investigations: [{ category: 'Blood test', name: 'Complete blood count (CBC)' }],
+      medicines: [
+        { name: 'Paracetamol', dosage: '500 mg', frequency: '1-0-1', durationDays: 3, instructions: 'After food', foodTiming: 'After Food (PC)' },
+      ],
+    },
+  ];
+
+  function getDoctorTemplateFavoriteIds() {
+    try {
+      const stored = JSON.parse(localStorage.getItem('cskClinicDoctorTemplateFavorites') || '[]');
+      return Array.isArray(stored) ? stored.filter((id) => typeof id === 'string') : [];
+    } catch (error) {
+      console.warn('Unable to read template favourites.', error);
+      return [];
+    }
+  }
+
+  function renderDoctorClinicalTemplates() {
+    const templatesTarget = document.getElementById('doctorClinicalTemplates');
+    const favoritesTarget = document.getElementById('doctorTemplateFavorites');
+    if (!templatesTarget || !favoritesTarget) return;
+    const favoriteIds = getDoctorTemplateFavoriteIds();
+    const favoriteTemplates = favoriteIds
+      .map((id) => DOCTOR_CLINICAL_TEMPLATES.find((template) => template.id === id))
+      .filter(Boolean);
+    templatesTarget.innerHTML = DOCTOR_CLINICAL_TEMPLATES.map((template) => `
+      <button type="button" data-clinical-template="${escapeHtml(template.id)}">${escapeHtml(template.name)}</button>
+      <button type="button" class="doctor-template-favorite" data-clinical-template-favorite="${escapeHtml(template.id)}" aria-label="${favoriteIds.includes(template.id) ? 'Remove template from' : 'Add template to'} favourites">${favoriteIds.includes(template.id) ? '★' : '☆'}</button>
+    `).join('');
+    favoritesTarget.innerHTML = favoriteTemplates.length
+      ? `<span>FAVOURITE TEMPLATES</span>${favoriteTemplates.map((template) =>
+        `<button type="button" data-clinical-template="${escapeHtml(template.id)}">${escapeHtml(template.name)}</button>`
+      ).join('')}`
+      : '';
+  }
+
+  function toggleDoctorTemplateFavorite(templateId) {
+    const favorites = getDoctorTemplateFavoriteIds();
+    const next = favorites.includes(templateId)
+      ? favorites.filter((id) => id !== templateId)
+      : [templateId, ...favorites].slice(0, 8);
+    localStorage.setItem('cskClinicDoctorTemplateFavorites', JSON.stringify(next));
+    renderDoctorClinicalTemplates();
+    showToast(next.includes(templateId) ? 'Template added to favourites.' : 'Template removed from favourites.');
+  }
+
+  function applyDoctorClinicalTemplate(templateId) {
+    const template = DOCTOR_CLINICAL_TEMPLATES.find((item) => item.id === templateId);
+    if (!template) {
+      showToast('Clinical template not found.');
+      return;
+    }
+    const form = document.getElementById('consultationPrescriptionForm');
+    const setField = (name, value) => {
+      const field = form.elements.namedItem(name);
+      if (field && !field.value.trim()) field.value = value;
+    };
+    setField('diagnosisName', template.diagnosisName);
+    setField('diagnosisIcd', template.diagnosisIcd);
+    setField('complaints', template.complaints);
+    setField('clinicalObservations', template.observations);
+    setField('advice', template.advice);
+    setField('dietaryAdvice', template.dietaryAdvice);
+    const statusButton = document.querySelector('[data-clinical-menu="diagnosisStatus"]');
+    if (statusButton && statusButton.textContent.trim() === 'Provisional') {
+      statusButton.textContent = template.status;
+    }
+    if (template.followUpDays && !form.elements.namedItem('nextVisitDate').value) {
+      const date = new Date(today);
+      date.setDate(date.getDate() + template.followUpDays);
+      form.elements.namedItem('nextVisitDate').value = dateKey(date);
+    }
+    const symptomBase = document.querySelector('.clinical-symptom-row');
+    if (symptomBase && template.symptoms.length) {
+      [...document.querySelectorAll('.clinical-symptom-row')].slice(1).forEach((row) => row.remove());
+      let previousRow = symptomBase;
+      template.symptoms.forEach((entry, index) => {
+        const row = index === 0 ? symptomBase : symptomBase.cloneNode(true);
+        if (index > 0) {
+          previousRow.after(row);
+          previousRow = row;
+        }
+        const [name, duration, severity] = entry.split(' — ');
+        row.querySelector('[name="symptomName"]').value = name || '';
+        row.querySelector('[name="symptomDuration"]').value = duration || '';
+        const severityButton = row.querySelector('[data-clinical-menu="symptomSeverity"]');
+        if (severityButton) severityButton.textContent = severity || 'Mild';
+      });
+    }
+    template.medicines.forEach((item) => {
+      const inventory = data.medicines.find((medicine) =>
+        medicine.active !== false && medicine.name.toLocaleLowerCase().includes(item.name.toLocaleLowerCase())
+      );
+      addPrescriptionMedicationRow('tablets', {
+        ...(inventory ? { medicineId: inventory.id } : {}),
+        name: item.name,
+        genericName: item.name,
+        dosage: item.dosage,
+        frequency: item.frequency,
+        durationDays: item.durationDays,
+        instructions: item.instructions,
+        foodTiming: item.foodTiming,
+      }, !inventory);
+    });
+    template.investigations.forEach((item) => addPrescriptionInvestigationRow(item));
+    consultationPrescriptionHasChanges = true;
+    consultationReviewAcknowledged = false;
+    scheduleConsultationDraftSave();
+    updateConsultationProgress();
+    updateConsultationSafetyWarnings();
+    showToast(`${template.name} template applied.`);
+  }
+
   function updateConsultationProgress() {
     const form = document.getElementById('consultationPrescriptionForm');
     const bar = document.getElementById('consultationProgressBar');
@@ -7132,7 +7382,9 @@
     consultationReviewAcknowledged = false;
     showConsultationDraftBanner();
     renderDoctorFavoriteMedicines();
+    renderDoctorClinicalTemplates();
     updateConsultationProgress();
+    updateConsultationSafetyWarnings();
     openModal('consultationPrescriptionModal');
   }
 
@@ -7415,6 +7667,7 @@
 
   function selectPrescriptionMedicine(row, medicine) {
     row.querySelector('[name="medicineId"]').value = medicine.id || '';
+    row.dataset.catalogSource = medicine.isGlobalCatalog ? 'global' : medicine.id ? 'inventory' : 'custom';
     const nameInput = row.querySelector('.rx-medicine-name [name="name"]');
     nameInput.value = medicine.name;
     nameInput.dataset.selectedName = medicine.name;
@@ -12555,6 +12808,14 @@
       selectClinicalDiagnosis(target.closest('.clinical-diagnosis-row'), target.dataset.diagnosisCode);
       return;
     }
+    if (target.matches('[data-clinical-template]')) {
+      applyDoctorClinicalTemplate(target.dataset.clinicalTemplate);
+      return;
+    }
+    if (target.matches('[data-clinical-template-favorite]')) {
+      toggleDoctorTemplateFavorite(target.dataset.clinicalTemplateFavorite);
+      return;
+    }
     if (target.id === 'workspaceSwitcherToggle') {
       const expanded = target.getAttribute('aria-expanded') === 'true';
       target.setAttribute('aria-expanded', String(!expanded));
@@ -13413,6 +13674,8 @@
     }
     if (target.matches('[data-rx-remove-row]')) {
       target.closest('.rx-medication-row, .rx-structured-row')?.remove();
+      updateConsultationSafetyWarnings();
+      updateConsultationProgress();
       return;
     }
     if (target.id === 'addIvFluid') {
@@ -15602,6 +15865,7 @@
     consultationReviewAcknowledged = false;
     scheduleConsultationDraftSave();
     updateConsultationProgress();
+    updateConsultationSafetyWarnings();
   });
   consultationPrescriptionForm.addEventListener('change', (event) => {
     if (event.target.id !== 'prescriptionOutputLanguage') {
@@ -15609,6 +15873,7 @@
       consultationReviewAcknowledged = false;
       scheduleConsultationDraftSave();
       updateConsultationProgress();
+      updateConsultationSafetyWarnings();
     }
   });
   consultationPrescriptionForm.addEventListener('click', (event) => {
@@ -15618,6 +15883,7 @@
     consultationReviewAcknowledged = false;
     scheduleConsultationDraftSave();
     updateConsultationProgress();
+    updateConsultationSafetyWarnings();
   });
   document.getElementById('consultationReviewButton').addEventListener('click', renderConsultationReview);
   document.getElementById('consultationReviewClose').addEventListener('click', () => {

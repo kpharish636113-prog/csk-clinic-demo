@@ -2234,6 +2234,112 @@
   background: linear-gradient(90deg, #edf9f5, #eff6ff);
 }
 
+.doctor-template-bar {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid #c9ded9;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #edf9f5, #eff6ff);
+}
+
+.doctor-template-bar > span {
+  color: #087864;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+#doctorClinicalTemplates,
+#doctorTemplateFavorites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+#doctorClinicalTemplates button,
+#doctorTemplateFavorites button {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid #a9d7cd;
+  border-radius: 999px;
+  background: #fff;
+  color: #087864;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+#doctorClinicalTemplates button:hover,
+#doctorTemplateFavorites button:hover {
+  background: #087864;
+  color: #fff;
+}
+
+#doctorClinicalTemplates .doctor-template-favorite {
+  width: 34px;
+  padding: 0;
+  color: #bd7616;
+  font-size: 16px;
+}
+
+.consultation-safety-panel {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid #e8c973;
+  border-radius: 12px;
+  background: #fff9e9;
+}
+
+.consultation-safety-panel > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #815711;
+}
+
+.consultation-safety-panel > div:first-child b {
+  font-size: 12px;
+}
+
+.consultation-safety-panel > div:first-child span {
+  font-size: 10px;
+}
+
+.consultation-safety-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.consultation-safety-warning > span {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  place-items: center;
+  border-radius: 50%;
+  background: #f1b84a;
+  color: #fff;
+  font-weight: 800;
+}
+
+.consultation-safety-warning.high > span {
+  background: #d84d5c;
+}
+
+.consultation-safety-warning p {
+  margin: 2px 0 0;
+  color: #5e4d32;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
 .consultation-progress-card > div:first-child {
   display: flex;
   align-items: center;

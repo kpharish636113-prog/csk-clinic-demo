@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="medicine-import.css?v=20261214-v1" />
     <link rel="stylesheet" href="persistence-safety.css?v=20261209-sign-in-banner-v1" />
     <link rel="stylesheet" href="dashboard-enhancements.css?v=20261213-account-menu-fit-v2" />
-    <link rel="stylesheet" href="patient-records.css?v=20261215-doctor-workspace-v2" />
+    <link rel="stylesheet" href="patient-records.css?v=20261215-clinical-template-v2" />
     <link rel="stylesheet" href="patient-module.css?v=20261203-patient-registration-v1" />
     <link rel="stylesheet" href="billing-print.css" />
     <link rel="stylesheet" href="brand.css?v=20261113-clinic-logo" />
@@ -1277,6 +1277,11 @@
           </nav>
           <div class="consultation-workspace-panel" data-consultation-panel="clinical">
           <section class="rx-form-section">
+            <div class="doctor-template-bar">
+              <span>CLINICAL TEMPLATES</span>
+              <div id="doctorClinicalTemplates" aria-label="Clinical templates"></div>
+              <div id="doctorTemplateFavorites" aria-label="Favourite clinical templates"></div>
+            </div>
             <div class="form-grid consultation-meta-fields">
               <label>Consultation date<input name="visitDate" type="date" /></label>
               <label>Doctor name<input name="doctorName" minlength="2" maxlength="160" /></label>
@@ -1462,6 +1467,10 @@
             <div><b id="consultationProgressText">0% complete</b><span id="consultationProgressDetail">Add patient, diagnosis and prescription details.</span></div>
             <div class="consultation-progress-track"><span id="consultationProgressBar"></span></div>
           </section>
+          <section class="consultation-safety-panel hidden" id="consultationSafetyPanel" aria-live="polite">
+            <div><b>Prescription safety review</b><span id="consultationSafetySummary"></span></div>
+            <div id="consultationSafetyWarnings"></div>
+          </section>
           <section class="consultation-review-panel hidden" id="consultationReviewPanel">
             <div class="consultation-review-heading"><div><p class="eyebrow">FINAL REVIEW</p><h3>Review before saving</h3></div><button type="button" class="button button-light button-small" id="consultationReviewClose">Close review</button></div>
             <div id="consultationReviewContent"></div>
@@ -1530,7 +1539,7 @@
     <script src="api-config.js?v=20261214-local-api-v1"></script>
     <script src="assets/qrcode.min.js"></script>
     <script src="medicine-rate-import-data.js?v=20261214-v1"></script>
-    <script src="clinic.js?v=20261215-doctor-global-medicines-v1"></script>
+    <script src="clinic.js?v=20261215-clinical-template-v2"></script>
     <script src="clinic-overhaul.js?v=20261129-v1"></script>
     <script src="csk-premium.js?v=20261214-premium-v1"></script>
   </body>
