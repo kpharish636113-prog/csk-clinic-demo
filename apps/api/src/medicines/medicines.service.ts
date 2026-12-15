@@ -200,7 +200,10 @@ export class MedicinesService {
         });
 
         return { created, skipped, received: items.length };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        timeout: 15_000,
+      });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
         throw new ConflictException('Inventory changed during import. Refresh the list and retry.');
