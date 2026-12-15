@@ -9333,7 +9333,7 @@
     const submitButton = document.getElementById('confirmMedicineRateImportButton');
     submitButton.disabled = readyCount === 0;
     submitButton.textContent = readyCount ? `Import ${readyCount} items` : 'Nothing new to import';
-    openModal(document.getElementById('medicineRateImportModal'));
+    openModal('medicineRateImportModal');
   }
 
   function renderMedicines() {
