@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="medicine-import.css?v=20261214-v1" />
     <link rel="stylesheet" href="persistence-safety.css?v=20261209-sign-in-banner-v1" />
     <link rel="stylesheet" href="dashboard-enhancements.css?v=20261213-account-menu-fit-v2" />
-    <link rel="stylesheet" href="patient-records.css?v=20261215-diagnosis-search-v1" />
+    <link rel="stylesheet" href="patient-records.css?v=20261215-doctor-workspace-v1" />
     <link rel="stylesheet" href="patient-module.css?v=20261203-patient-registration-v1" />
     <link rel="stylesheet" href="billing-print.css" />
     <link rel="stylesheet" href="brand.css?v=20261113-clinic-logo" />
@@ -1348,6 +1348,13 @@
           </div>
           <div class="consultation-workspace-panel hidden" data-consultation-panel="prescription">
           <section class="rx-form-section">
+            <div class="doctor-quick-entry" aria-label="Quick consultation entry">
+              <span>QUICK ENTRY</span>
+              <button type="button" data-rx-custom="tablets">＋ Medicine</button>
+              <button type="button" data-rx-custom="injections">＋ Injection</button>
+              <button type="button" id="quickAddInvestigation">＋ Investigation</button>
+              <button type="button" data-consultation-tab="advice">＋ Advice</button>
+            </div>
             <div class="rx-section-heading"><div><h3>Medication</h3><label class="rx-language-select">Prescription language<select id="prescriptionOutputLanguage"><option value="both">English + Tamil</option><option value="english">English</option><option value="tamil">Tamil</option></select></label><small class="rx-language-note">Standard labels are translated; doctor-entered text stays as entered.</small></div><button class="button button-light button-small" type="button" data-rx-custom="tablets"><span aria-hidden="true">＋</span> Add medicine</button></div>
             <datalist id="rxFrequencyOptions"><option value="1-0-0" label="Morning only"></option><option value="0-1-0" label="Afternoon only"></option><option value="0-0-1" label="Night only"></option><option value="1-0-1" label="Morning + Night"></option><option value="1-1-0" label="Morning + Afternoon"></option><option value="0-1-1" label="Afternoon + Night"></option><option value="1-1-1" label="Morning + Afternoon + Night"></option><option value="1-1-1-1" label="Morning + Afternoon + Evening + Night"></option><option value="1-0-0-1" label="Morning + Night (four-slot schedule)"></option><option value="0-0-0-1" label="Night only (four-slot schedule)"></option></datalist>
             <datalist id="rxCustomFrequencyOptions"><option value="Once daily"></option><option value="Twice daily"></option><option value="Three times daily"></option><option value="Four times daily"></option></datalist>
@@ -1506,7 +1513,7 @@
     <script src="api-config.js?v=20261214-local-api-v1"></script>
     <script src="assets/qrcode.min.js"></script>
     <script src="medicine-rate-import-data.js?v=20261214-v1"></script>
-    <script src="clinic.js?v=20261215-diagnosis-search-v1"></script>
+    <script src="clinic.js?v=20261215-doctor-workspace-v1"></script>
     <script src="clinic-overhaul.js?v=20261129-v1"></script>
     <script src="csk-premium.js?v=20261214-premium-v1"></script>
   </body>

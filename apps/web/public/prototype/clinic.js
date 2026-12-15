@@ -7029,13 +7029,13 @@
       <input type="hidden" name="durationDays" value="${escapeHtml(medication?.durationDays ?? '')}" />
       <input type="hidden" name="quantity" value="${escapeHtml(medication?.quantity ?? '')}" />
       <input type="hidden" name="instructions" value="${escapeHtml(medication?.instructions || '')}" />
-      <label>Injection / procedure<input name="name" required minlength="2" maxlength="160" placeholder="Medicine or procedure" value="${escapeHtml(name)}" ${isCustom ? '' : 'readonly'} /></label>
+      <label class="rx-medicine-name">Injection / procedure<span class="rx-autocomplete-wrap"><input name="name" required minlength="2" maxlength="160" autocomplete="off" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="${medicineSuggestionId}" placeholder="Type medicine or procedure" value="${escapeHtml(name)}" ${isCustom ? '' : 'readonly'} /><button type="button" class="rx-autocomplete-toggle" data-rx-autocomplete-toggle aria-label="Show injection suggestions" aria-expanded="false">▾</button><span class="rx-medicine-autocomplete hidden" id="${medicineSuggestionId}" role="listbox"></span></span></label>
       <label>Dose<input name="dosage" type="text" maxlength="120" placeholder="e.g. 1 mL" required value="${escapeHtml(medication?.dosage || '')}" /></label>
       ${route}
       <label>Disposition<select name="frequency" required><option value="">Select</option>${injectionDispositionOptions.map((value) => `<option ${medication?.frequency === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}</select></label>
       <button type="button" class="rx-remove-row" data-rx-remove-row aria-label="Remove injection or procedure">×</button>` : section === 'tablets' ? `
       <input type="hidden" name="medicineId" value="${escapeHtml(medicineId)}" />
-      <label class="rx-tablet-medicine">Medicine name<span class="rx-autocomplete-wrap"><input name="name" required minlength="2" maxlength="160" autocomplete="off" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="${medicineSuggestionId}" value="${escapeHtml(name)}" ${isCustom ? '' : 'readonly'} /><button type="button" class="rx-autocomplete-toggle" data-rx-autocomplete-toggle aria-label="Show medicine suggestions" aria-expanded="false">▾</button><span class="rx-medicine-autocomplete hidden" id="${medicineSuggestionId}" role="listbox"></span></span></label>
+      <label class="rx-medicine-name rx-tablet-medicine">Medicine name<span class="rx-autocomplete-wrap"><input name="name" required minlength="2" maxlength="160" autocomplete="off" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="${medicineSuggestionId}" value="${escapeHtml(name)}" ${isCustom ? '' : 'readonly'} /><button type="button" class="rx-autocomplete-toggle" data-rx-autocomplete-toggle aria-label="Show medicine suggestions" aria-expanded="false">▾</button><span class="rx-medicine-autocomplete hidden" id="${medicineSuggestionId}" role="listbox"></span></span></label>
       <label>Dosage <span>*</span><input name="dosage" type="text" maxlength="120" placeholder="1 tablet" required value="${escapeHtml(medication?.dosage || '')}" /></label>
       <div class="rx-frequency-editor">
         <label>Frequency mode<select name="frequencyMode" required><option value="slots" ${frequencyMode === 'slots' ? 'selected' : ''}>Select time slots</option><option value="custom" ${frequencyMode === 'custom' ? 'selected' : ''}>Custom frequency</option></select></label>
@@ -7113,7 +7113,7 @@
   }
 
   function closePrescriptionMedicineSuggestions(row) {
-    const input = row.querySelector('.rx-tablet-medicine [name="name"]');
+    const input = row.querySelector('.rx-medicine-name [name="name"]');
     const list = row.querySelector('.rx-medicine-autocomplete');
     list.classList.add('hidden');
     input.setAttribute('aria-expanded', 'false');
@@ -7123,7 +7123,7 @@
 
   function selectPrescriptionMedicine(row, medicine) {
     row.querySelector('[name="medicineId"]').value = medicine.id;
-    const nameInput = row.querySelector('.rx-tablet-medicine [name="name"]');
+    const nameInput = row.querySelector('.rx-medicine-name [name="name"]');
     nameInput.value = medicine.name;
     nameInput.dataset.selectedName = medicine.name;
     ['genericName', 'brand', 'manufacturer', 'strength'].forEach((field) => {
@@ -12151,7 +12151,7 @@
     }
     const row = input.closest('.rx-medication-row');
     if (!row) return;
-    if (input.matches('.rx-tablet-medicine [name="name"]')) {
+    if (input.matches('.rx-medicine-name [name="name"]')) {
       const medicineId = row.querySelector('[name="medicineId"]');
       if (medicineId.value && input.value !== input.dataset.selectedName) {
         medicineId.value = '';
@@ -12194,7 +12194,7 @@
       if (event.key === 'Escape') results.classList.add('hidden');
       return;
     }
-    if (!input.matches('.rx-tablet-medicine [name="name"]')) return;
+    if (!input.matches('.rx-medicine-name [name="name"]')) return;
     const row = input.closest('.rx-medication-row');
     const list = row.querySelector('.rx-medicine-autocomplete');
     const options = [...list.querySelectorAll('[role="option"]')];
@@ -12999,7 +12999,7 @@
     }
     if (target.matches('[data-rx-autocomplete-toggle]')) {
       const row = target.closest('.rx-medication-row');
-      const input = row.querySelector('.rx-tablet-medicine [name="name"]');
+      const input = row.querySelector('.rx-medicine-name [name="name"]');
       const list = row.querySelector('.rx-medicine-autocomplete');
       if (list.classList.contains('hidden')) renderPrescriptionMedicineSuggestions(input, true);
       else closePrescriptionMedicineSuggestions(row);
@@ -13018,6 +13018,10 @@
     }
     if (target.matches('[data-rx-custom]')) {
       addPrescriptionMedicationRow(target.dataset.rxCustom, null, true);
+      return;
+    }
+    if (target.id === 'quickAddInvestigation') {
+      document.getElementById('addInvestigation')?.click();
       return;
     }
     if (target.matches('[data-rx-add-medicine]')) {

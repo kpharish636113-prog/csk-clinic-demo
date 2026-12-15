@@ -9,6 +9,237 @@
   background: #f3faf8;
 }
 
+@keyframes doctorWorkspaceIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes doctorAccentPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(8, 124, 100, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(8, 124, 100, .12);
+  }
+}
+
+#doctor .doctor-workspace-layout {
+  overflow: hidden;
+  border: 2px solid #dbe7ef;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #ffffff 0%, #f3fbf8 55%, #edf4ff 100%);
+  box-shadow: 0 18px 42px rgba(16, 39, 68, .12);
+  animation: doctorWorkspaceIn .35s ease-out;
+}
+
+#doctor .doctor-workspace-main {
+  background:
+    radial-gradient(circle at 90% 10%, rgba(59, 130, 246, .10), transparent 28%),
+    linear-gradient(135deg, #f8fbff 0%, #effbf7 100%);
+}
+
+#doctor .doctor-patient-header {
+  border: 0;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #087864 0%, #0da99b 52%, #3b82f6 100%);
+  color: #fff;
+  box-shadow: 0 12px 28px rgba(8, 124, 100, .22);
+}
+
+#doctor .doctor-patient-header *,
+#doctor .doctor-patient-header a {
+  color: #fff !important;
+}
+
+#doctor .doctor-patient-header .status-pill {
+  background: rgba(255, 255, 255, .18) !important;
+  color: #fff !important;
+}
+
+#doctor .doctor-patient-actions .button,
+#doctor .doctor-patient-actions .action-button {
+  border: 1px solid rgba(255, 255, 255, .55);
+  background: rgba(255, 255, 255, .16);
+  color: #fff;
+  font-weight: 800;
+}
+
+#doctor .doctor-patient-actions .button:hover,
+#doctor .doctor-patient-actions .action-button:hover {
+  background: #fff;
+  color: #087864 !important;
+  transform: translateY(-2px);
+}
+
+#doctor .doctor-queue-item {
+  transition: transform .18s ease, background .18s ease, box-shadow .18s ease;
+}
+
+#doctor .doctor-queue-item:hover,
+#doctor .doctor-queue-item.active {
+  transform: translateX(4px);
+  border-color: #90d8c9;
+  background: linear-gradient(90deg, #eafaf5, #eff7ff);
+  box-shadow: 0 8px 20px rgba(8, 124, 100, .10);
+}
+
+#consultationPrescriptionModal {
+  background:
+    radial-gradient(circle at 12% 8%, rgba(13, 169, 155, .13), transparent 28%),
+    radial-gradient(circle at 88% 18%, rgba(59, 130, 246, .11), transparent 30%),
+    #f4f7fb;
+}
+
+#consultationPrescriptionModal .consultation-prescription-modal {
+  background: transparent;
+}
+
+#consultationPrescriptionModal * {
+  font-weight: 700;
+}
+
+#consultationPrescriptionModal input,
+#consultationPrescriptionModal select,
+#consultationPrescriptionModal textarea,
+#consultationPrescriptionModal button {
+  font-size: 14px;
+}
+
+#consultationPrescriptionModal label,
+#consultationPrescriptionModal .clinical-reference-section h3,
+#consultationPrescriptionModal .rx-section-heading h3,
+#consultationPrescriptionModal .consultation-main-tabs button,
+#consultationPrescriptionModal .consultation-workspace-tabs button {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+#consultationPrescriptionModal .consultation-main-tabs,
+#consultationPrescriptionModal .consultation-workspace-tabs {
+  padding: 6px;
+  border: 1px solid #d8e5ec;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 22px rgba(16, 39, 68, .08);
+}
+
+#consultationPrescriptionModal .consultation-main-tabs button,
+#consultationPrescriptionModal .consultation-workspace-tabs button {
+  min-height: 44px;
+  border-radius: 10px;
+  border-bottom: 0;
+  color: #4a6076;
+}
+
+#consultationPrescriptionModal .consultation-main-tabs button.active,
+#consultationPrescriptionModal .consultation-main-tabs button[aria-selected="true"],
+#consultationPrescriptionModal .consultation-workspace-tabs button.active,
+#consultationPrescriptionModal .consultation-workspace-tabs button[aria-selected="true"] {
+  background: linear-gradient(135deg, #087864, #0da99b 55%, #3b82f6);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(8, 124, 100, .22);
+}
+
+#consultationPrescriptionModal .rx-form-section,
+#consultationPrescriptionModal .clinical-reference-section {
+  border: 1px solid #d9e6ed;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #fff 0%, #f8fcfb 100%);
+  box-shadow: 0 10px 26px rgba(16, 39, 68, .08);
+  animation: doctorWorkspaceIn .28s ease-out;
+}
+
+#consultationPrescriptionModal .rx-medication-row {
+  border: 1px solid #dce8ec;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #fff 0%, #f4fbf9 100%);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+
+#consultationPrescriptionModal .rx-medication-row:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(8, 124, 100, .10);
+}
+
+#consultationPrescriptionModal .rx-medicine-autocomplete {
+  z-index: 80;
+  border: 2px solid #9ed9cd;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 34px rgba(16, 39, 68, .20);
+  animation: doctorWorkspaceIn .16s ease-out;
+}
+
+#consultationPrescriptionModal .rx-medicine-autocomplete button {
+  padding: 11px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+#consultationPrescriptionModal .rx-medicine-autocomplete button:hover,
+#consultationPrescriptionModal .rx-medicine-autocomplete button[aria-selected="true"] {
+  background: linear-gradient(90deg, #e9faf5, #edf5ff);
+  color: #087864;
+}
+
+#consultationPrescriptionModal .doctor-quick-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 10px;
+  border: 1px solid #b9dfd7;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #eafaf5, #eff7ff);
+}
+
+#consultationPrescriptionModal .doctor-quick-entry > span {
+  margin-right: auto;
+  color: #087864;
+  font-size: 12px;
+  letter-spacing: .08em;
+}
+
+#consultationPrescriptionModal .doctor-quick-entry button {
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid #9ed9cd;
+  border-radius: 9px;
+  background: #fff;
+  color: #087864;
+  cursor: pointer;
+  transition: transform .16s ease, background .16s ease;
+}
+
+#consultationPrescriptionModal .doctor-quick-entry button:hover {
+  transform: translateY(-2px);
+  background: #087864;
+  color: #fff;
+  animation: doctorAccentPulse 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #doctor .doctor-workspace-layout,
+  #consultationPrescriptionModal .rx-form-section,
+  #consultationPrescriptionModal .clinical-reference-section,
+  #consultationPrescriptionModal .rx-medicine-autocomplete {
+    animation: none;
+  }
+
+  #doctor .doctor-queue-item,
+  #consultationPrescriptionModal .rx-medication-row,
+  #consultationPrescriptionModal .doctor-quick-entry button {
+    transition: none;
+  }
+}
+
 .patient-history-summary > div {
   display: grid;
   gap: 4px;
