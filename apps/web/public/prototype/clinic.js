@@ -3881,6 +3881,9 @@
   }
 
   let consultationPrescriptionHasChanges = false;
+  let consultationDraftSaveTimer = null;
+  let consultationDraftSnapshot = null;
+  let consultationReviewAcknowledged = false;
 
   let consultationCameraStream = null;
 
@@ -3899,10 +3902,277 @@
     if (!document.querySelector('.modal-backdrop:not(.hidden)')) document.body.style.overflow = '';
   }
   function requestCloseConsultationPrescription() {
-    if (consultationPrescriptionHasChanges
-      && !window.confirm('Discard unsaved consultation changes and close?')) return;
+    if (consultationPrescriptionHasChanges) {
+      saveConsultationDraft();
+      if (!window.confirm('A draft was saved. Close this consultation?')) return;
+    }
     consultationPrescriptionHasChanges = false;
     closeModal(document.getElementById('consultationPrescriptionModal'));
+  }
+
+  function consultationDraftKey(patientId, encounterId) {
+    return `cskClinicConsultationDraft:${patientId}:${encounterId}`;
+  }
+
+  function getConsultationDraft() {
+    const form = document.getElementById('consultationPrescriptionForm');
+    const patientId = String(form.elements.namedItem('patientId')?.value || '');
+    const encounterId = String(form.elements.namedItem('encounterId')?.value || '');
+    if (!patientId || !encounterId) return null;
+    try {
+      const draft = JSON.parse(localStorage.getItem(consultationDraftKey(patientId, encounterId)) || 'null');
+      return draft && draft.payload ? draft : null;
+    } catch (error) {
+      console.warn('Unable to read the consultation draft.', error);
+      return null;
+    }
+  }
+
+  function showConsultationDraftBanner() {
+    const banner = document.getElementById('consultationDraftBanner');
+    const status = document.getElementById('consultationDraftStatus');
+    consultationDraftSnapshot = getConsultationDraft();
+    if (!consultationDraftSnapshot) {
+      banner.classList.add('hidden');
+      return;
+    }
+    status.textContent = `Draft saved ${formatDateTime(consultationDraftSnapshot.savedAt)}. Restore it or discard it.`;
+    banner.classList.remove('hidden');
+  }
+
+  function saveConsultationDraft() {
+    const form = document.getElementById('consultationPrescriptionForm');
+    const patientId = String(form.elements.namedItem('patientId')?.value || '');
+    const encounterId = String(form.elements.namedItem('encounterId')?.value || '');
+    if (!patientId || !encounterId) return;
+    try {
+      const payload = buildConsultationPrescriptionPayload(form);
+      const rawFields = {};
+      form.querySelectorAll('[name]').forEach((field) => {
+        if (field.closest('.rx-medication-row, .rx-structured-row, .clinical-diagnosis-row, .clinical-symptom-row')) return;
+        if (field.type === 'button' || field.type === 'submit' || field.disabled) return;
+        rawFields[field.name] = field.value;
+      });
+      const draft = {
+        savedAt: new Date().toISOString(),
+        patientId,
+        encounterId,
+        payload,
+        rawFields,
+        historyChips: [...document.querySelectorAll('[data-history-chips] .clinical-chip.active')]
+          .map((chip) => chip.textContent.trim()),
+        diagnosisStatus: document.querySelector('[data-clinical-menu="diagnosisStatus"]')?.textContent.trim()
+          || 'Provisional',
+      };
+      localStorage.setItem(consultationDraftKey(patientId, encounterId), JSON.stringify(draft));
+      consultationDraftSnapshot = draft;
+      const status = document.getElementById('consultationDraftStatus');
+      status.textContent = `Draft autosaved ${formatDateTime(draft.savedAt)}.`;
+      document.getElementById('consultationDraftBanner').classList.remove('hidden');
+    } catch (error) {
+      console.warn('Unable to autosave the consultation draft.', error);
+      const status = document.getElementById('consultationDraftStatus');
+      status.textContent = 'Draft not saved. Complete the current row and try again.';
+      document.getElementById('consultationDraftBanner').classList.remove('hidden');
+    }
+  }
+
+  function scheduleConsultationDraftSave() {
+    window.clearTimeout(consultationDraftSaveTimer);
+    consultationDraftSaveTimer = window.setTimeout(saveConsultationDraft, 700);
+  }
+
+  function discardConsultationDraft() {
+    const form = document.getElementById('consultationPrescriptionForm');
+    const patientId = String(form.elements.namedItem('patientId')?.value || '');
+    const encounterId = String(form.elements.namedItem('encounterId')?.value || '');
+    if (patientId && encounterId) localStorage.removeItem(consultationDraftKey(patientId, encounterId));
+    consultationDraftSnapshot = null;
+    document.getElementById('consultationDraftBanner').classList.add('hidden');
+    showToast('Consultation draft discarded.');
+  }
+
+  function restoreConsultationDraft() {
+    const draft = consultationDraftSnapshot || getConsultationDraft();
+    if (!draft) {
+      showToast('No consultation draft is available.');
+      return;
+    }
+    const form = document.getElementById('consultationPrescriptionForm');
+    form.reset();
+    form.elements.namedItem('patientId').value = draft.patientId;
+    form.elements.namedItem('encounterId').value = draft.encounterId;
+    Object.entries(draft.rawFields || {}).forEach(([name, value]) => {
+      const field = form.elements.namedItem(name);
+      if (field && !field.disabled) field.value = value;
+    });
+    document.querySelectorAll('[data-history-chips] .clinical-chip').forEach((chip) => {
+      chip.classList.toggle('active', (draft.historyChips || []).includes(chip.textContent.trim()));
+    });
+    const diagnosisStatus = document.querySelector('[data-clinical-menu="diagnosisStatus"]');
+    if (diagnosisStatus) diagnosisStatus.textContent = draft.diagnosisStatus || 'Provisional';
+    const symptomEntries = String(draft.payload?.symptoms || '')
+      .split('\n')
+      .filter((entry) => entry && !entry.startsWith('Complaints:'));
+    const symptomBase = document.querySelector('.clinical-symptom-row');
+    if (symptomBase) {
+      [...document.querySelectorAll('.clinical-symptom-row')].slice(1).forEach((row) => row.remove());
+      let previousRow = symptomBase;
+      symptomEntries.forEach((entry, index) => {
+        const row = index === 0 ? symptomBase : symptomBase.cloneNode(true);
+        if (index > 0) {
+          previousRow.after(row);
+          previousRow = row;
+        }
+        const [name, duration, severity] = entry.split(' — ');
+        row.querySelector('[name="symptomName"]').value = name || '';
+        row.querySelector('[name="symptomDuration"]').value = duration || '';
+        const severityButton = row.querySelector('[data-clinical-menu="symptomSeverity"]');
+        if (severityButton) severityButton.textContent = severity || 'Mild';
+      });
+    }
+    const diagnosisParts = String(draft.payload?.diagnosisName || '').split('\n')[0].split(' — ');
+    const diagnosisName = form.elements.namedItem('diagnosisName');
+    const diagnosisIcd = form.elements.namedItem('diagnosisIcd');
+    if (diagnosisName) diagnosisName.value = diagnosisParts[0] || '';
+    if (diagnosisIcd) diagnosisIcd.value = diagnosisParts[1] || '';
+    ['injections', 'nebulizations', 'tablets'].forEach((section) => {
+      document.querySelector(`[data-rx-rows="${section}"]`).replaceChildren();
+      (draft.payload?.[section] || []).forEach((item) => addPrescriptionMedicationRow(section, item));
+    });
+    document.getElementById('ivFluidRows').replaceChildren();
+    (draft.payload?.ivFluids || []).forEach((item) => addPrescriptionFluidRow(item));
+    document.getElementById('investigationRows').replaceChildren();
+    (draft.payload?.investigations || []).forEach((item) => addPrescriptionInvestigationRow(item));
+    const referral = draft.payload?.referral || {};
+    form.elements.namedItem('referralHospitalName').value = referral.hospitalName || '';
+    form.elements.namedItem('referralDoctorName').value = referral.doctorName || '';
+    form.elements.namedItem('referralReason').value = referral.reason || '';
+    form.elements.namedItem('referralNotes').value = referral.notes || '';
+    consultationPrescriptionHasChanges = true;
+    consultationReviewAcknowledged = false;
+    document.getElementById('consultationDraftBanner').classList.add('hidden');
+    updateConsultationProgress();
+    showToast('Consultation draft restored.');
+  }
+
+  function getDoctorFavoriteMedicineIds() {
+    try {
+      const stored = JSON.parse(localStorage.getItem('cskClinicDoctorFavoriteMedicines') || '[]');
+      return Array.isArray(stored) ? stored.filter((id) => typeof id === 'string') : [];
+    } catch (error) {
+      console.warn('Unable to read favourite medicines.', error);
+      return [];
+    }
+  }
+
+  function renderDoctorFavoriteMedicines() {
+    const target = document.getElementById('doctorFavoriteMedicines');
+    if (!target) return;
+    const favorites = getDoctorFavoriteMedicineIds();
+    const favoriteMedicines = favorites
+      .map((id) => data.medicines.find((medicine) => medicine.id === id && medicine.active !== false))
+      .filter(Boolean);
+    const suggested = favoriteMedicines.length
+      ? favoriteMedicines
+      : data.medicines
+        .filter((medicine) => medicine.active !== false)
+        .sort((left, right) => left.name.localeCompare(right.name))
+        .slice(0, 6);
+    target.innerHTML = suggested.length
+      ? `<span>${favoriteMedicines.length ? 'FAVOURITES' : 'QUICK MEDICINES'}</span>${suggested.map((medicine) =>
+        `<button type="button" data-rx-favorite-quick="${escapeHtml(medicine.id)}">${escapeHtml(medicine.name)} · ${money(medicine.price)}</button>`
+      ).join('')}`
+      : '';
+  }
+
+  function toggleDoctorFavoriteMedicine(medicineId) {
+    const favorites = getDoctorFavoriteMedicineIds();
+    const next = favorites.includes(medicineId)
+      ? favorites.filter((id) => id !== medicineId)
+      : [medicineId, ...favorites].slice(0, 12);
+    localStorage.setItem('cskClinicDoctorFavoriteMedicines', JSON.stringify(next));
+    renderDoctorFavoriteMedicines();
+    const input = document.querySelector('.rx-medicine-name [name="name"]');
+    if (input) renderPrescriptionMedicineSuggestions(input, true);
+    showToast(next.includes(medicineId) ? 'Medicine added to favourites.' : 'Medicine removed from favourites.');
+  }
+
+  function updateConsultationProgress() {
+    const form = document.getElementById('consultationPrescriptionForm');
+    const bar = document.getElementById('consultationProgressBar');
+    const text = document.getElementById('consultationProgressText');
+    const detail = document.getElementById('consultationProgressDetail');
+    if (!form || !bar || !text || !detail) return;
+    const visitDate = String(form.elements.namedItem('visitDate')?.value || '');
+    const doctorName = String(form.elements.namedItem('doctorName')?.value || '').trim();
+    const diagnosis = getClinicalDiagnosisPayload();
+    const hasMedication = document.querySelectorAll('[data-rx-rows="tablets"] .rx-medication-row').length
+      || document.querySelectorAll('[data-rx-rows="injections"] .rx-medication-row').length;
+    const hasPlan = Boolean(
+      String(form.elements.namedItem('advice')?.value || '').trim()
+      || String(form.elements.namedItem('dietaryAdvice')?.value || '').trim()
+      || String(form.elements.namedItem('nextVisitDate')?.value || '')
+      || document.querySelectorAll('#investigationRows .rx-structured-row').length
+    );
+    const stages = [
+      { complete: Boolean(visitDate && doctorName), label: 'Consultation details' },
+      { complete: Boolean(diagnosis), label: 'Diagnosis' },
+      { complete: Boolean(hasMedication || hasPlan), label: 'Prescription or plan' },
+      { complete: consultationReviewAcknowledged, label: 'Final review' },
+    ];
+    const completeCount = stages.filter((stage) => stage.complete).length;
+    const percent = completeCount * 25;
+    bar.style.width = `${percent}%`;
+    text.textContent = `${percent}% complete`;
+    const missing = stages.find((stage) => !stage.complete);
+    detail.textContent = missing
+      ? `Next: ${missing.label}`
+      : 'Ready to save and complete the visit.';
+  }
+
+  function renderConsultationReview() {
+    const form = document.getElementById('consultationPrescriptionForm');
+    const panel = document.getElementById('consultationReviewPanel');
+    const content = document.getElementById('consultationReviewContent');
+    if (!form || !panel || !content) return;
+    let payload;
+    try {
+      payload = buildConsultationPrescriptionPayload(form);
+    } catch (error) {
+      console.warn('Unable to build consultation review.', error);
+      content.innerHTML = '<p class="consultation-review-error">Complete the current medicine or investigation row before reviewing.</p>';
+      panel.classList.remove('hidden');
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    const list = (items) => items.length
+      ? `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+      : '<p class="consultation-review-empty">None added</p>';
+    const medicines = payload.tablets.map((item) =>
+      `${item.name} · ${item.dosage || 'Dose not set'} · ${item.frequency || 'Frequency not set'} · ${item.durationDays ? `${item.durationDays} days` : 'Duration not set'}`
+    );
+    const injections = payload.injections.map((item) =>
+      `${item.name} · ${item.dosage || 'Dose not set'} · ${item.route || 'Route not set'} · ${item.frequency || 'Disposition not set'}`
+    );
+    const investigations = payload.investigations.map((item) => `${item.category}: ${item.name}`);
+    content.innerHTML = `
+      <div class="consultation-review-grid">
+        <article><h4>Clinical</h4><p><b>Diagnosis:</b> ${recordText(payload.diagnosisName || 'Not entered')}</p><p><b>Symptoms:</b> ${recordText(payload.symptoms || 'Not entered')}</p><p><b>Examination:</b> ${recordText(payload.clinicalObservations || 'Not entered')}</p></article>
+        <article><h4>Medicines</h4>${list(medicines)}</article>
+        <article><h4>Injections / procedures</h4>${list(injections)}</article>
+        <article><h4>Investigations</h4>${list(investigations)}</article>
+        <article><h4>Advice & follow-up</h4><p>${recordText(payload.doctorNotes || 'No advice entered')}</p><p><b>Next visit:</b> ${escapeHtml(payload.nextVisitDate || 'Not set')}</p><p><b>Follow-up:</b> ${recordText(payload.followUpInstructions || 'Not set')}</p></article>
+        <article><h4>Referral</h4><p>${recordText(payload.referral?.hospitalName || payload.referral?.doctorName || payload.referral?.reason ? [
+          payload.referral?.hospitalName,
+          payload.referral?.doctorName,
+          payload.referral?.reason,
+        ].filter(Boolean).join(' · ') : 'No referral')}</p></article>
+      </div>`;
+    consultationReviewAcknowledged = false;
+    panel.classList.remove('hidden');
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    updateConsultationProgress();
   }
   function canAccessDoctorWorkspace() {
     return getStoredApiToken() && getEffectiveApiRoles().some((role) =>
@@ -6859,6 +7129,10 @@
     setConsultationMainTab('prescription', patientId, encounterId || consultationId);
     renderConsultationDocumentSummary(patientId);
     consultationPrescriptionHasChanges = false;
+    consultationReviewAcknowledged = false;
+    showConsultationDraftBanner();
+    renderDoctorFavoriteMedicines();
+    updateConsultationProgress();
     openModal('consultationPrescriptionModal');
   }
 
@@ -7104,7 +7378,16 @@
       row.querySelector('[data-rx-autocomplete-toggle]').setAttribute('aria-expanded', 'false');
       return;
     }
-    list.innerHTML = matches.map((medicine, index) => `<button type="button" role="option" aria-selected="false" id="${list.id}-option-${index}" data-rx-select-medicine="${escapeHtml(medicine.id)}"><b>${escapeHtml(medicine.name)}</b><small>${escapeHtml([medicine.brand, medicine.productSize, `Stock: ${Number(medicine.quantity || 0)}`].filter(Boolean).join(' · '))}</small></button>`).join('')
+    const favoriteIds = getDoctorFavoriteMedicineIds();
+    list.innerHTML = matches.map((medicine, index) => `
+      <div class="rx-medicine-suggestion">
+        <button type="button" role="option" aria-selected="false" id="${list.id}-option-${index}" data-rx-select-medicine="${escapeHtml(medicine.id)}">
+          <b>${escapeHtml(medicine.name)}</b>
+          <small>${escapeHtml([medicine.brand, medicine.productSize, `Stock: ${Number(medicine.quantity || 0)}`].filter(Boolean).join(' · '))}</small>
+        </button>
+        <button type="button" class="rx-favorite-toggle" data-rx-favorite-medicine="${escapeHtml(medicine.id)}" aria-label="${favoriteIds.includes(medicine.id) ? 'Remove from' : 'Add to'} favourites">${favoriteIds.includes(medicine.id) ? '★' : '☆'}</button>
+      </div>
+    `).join('')
       || '<span class="rx-medicine-no-match">No matching active clinic medicines.</span>';
     list.classList.remove('hidden');
     input.setAttribute('aria-expanded', 'true');
@@ -12794,12 +13077,11 @@
       return;
     }
     if (target.matches('.clinical-draft-discard')) {
-      target.closest('.consultation-draft-banner')?.classList.add('hidden');
+      discardConsultationDraft();
       return;
     }
     if (target.matches('.clinical-draft-restore')) {
-      target.closest('.consultation-draft-banner')?.classList.add('hidden');
-      showToast('Unsaved draft restored.');
+      restoreConsultationDraft();
       return;
     }
     if (target.id === 'openWalkInCheckIn') {
@@ -13014,6 +13296,35 @@
         return;
       }
       selectPrescriptionMedicine(row, medicine);
+      return;
+    }
+    if (target.matches('[data-rx-favorite-medicine]')) {
+      toggleDoctorFavoriteMedicine(target.dataset.rxFavoriteMedicine);
+      return;
+    }
+    if (target.matches('[data-rx-favorite-quick]')) {
+      const medicine = data.medicines.find((item) => item.id === target.dataset.rxFavoriteQuick && item.active !== false);
+      if (!medicine) {
+        showToast('That medicine is no longer available.');
+        return;
+      }
+      addPrescriptionMedicationRow('tablets');
+      const row = document.querySelector('[data-rx-rows="tablets"] .rx-medication-row:last-child');
+      if (row) selectPrescriptionMedicine(row, medicine);
+      return;
+    }
+    if (target.matches('[data-quick-investigation]')) {
+      setConsultationWorkspaceTab('investigations');
+      const investigationName = target.dataset.quickInvestigation;
+      const category = investigationName.includes('Urine')
+        ? 'Urine test'
+        : investigationName.includes('X-ray')
+          ? 'X-ray'
+          : 'Blood test';
+      addPrescriptionInvestigationRow({
+        category,
+        name: investigationName,
+      });
       return;
     }
     if (target.matches('[data-rx-custom]')) {
@@ -15228,19 +15539,42 @@
   const consultationPrescriptionForm = document.getElementById('consultationPrescriptionForm');
   consultationPrescriptionForm.addEventListener('input', () => {
     consultationPrescriptionHasChanges = true;
+    consultationReviewAcknowledged = false;
+    scheduleConsultationDraftSave();
+    updateConsultationProgress();
   });
   consultationPrescriptionForm.addEventListener('change', (event) => {
-    if (event.target.id !== 'prescriptionOutputLanguage') consultationPrescriptionHasChanges = true;
+    if (event.target.id !== 'prescriptionOutputLanguage') {
+      consultationPrescriptionHasChanges = true;
+      consultationReviewAcknowledged = false;
+      scheduleConsultationDraftSave();
+      updateConsultationProgress();
+    }
   });
   consultationPrescriptionForm.addEventListener('click', (event) => {
     const button = event.target.closest('button');
-    if (!button || button.matches('[data-cancel-consultation], [data-consultation-tab], [data-consultation-main-tab]')) return;
+    if (!button || button.matches('[data-cancel-consultation], [data-consultation-tab], [data-consultation-main-tab], #consultationReviewButton, #consultationReviewClose, #consultationReviewConfirm, button[type="submit"]')) return;
     consultationPrescriptionHasChanges = true;
+    consultationReviewAcknowledged = false;
+    scheduleConsultationDraftSave();
+    updateConsultationProgress();
+  });
+  document.getElementById('consultationReviewButton').addEventListener('click', renderConsultationReview);
+  document.getElementById('consultationReviewClose').addEventListener('click', () => {
+    document.getElementById('consultationReviewPanel').classList.add('hidden');
+  });
+  document.getElementById('consultationReviewConfirm').addEventListener('click', () => {
+    consultationReviewAcknowledged = true;
+    document.getElementById('consultationReviewPanel').classList.add('hidden');
+    updateConsultationProgress();
+    showToast('Consultation review confirmed.');
   });
   consultationPrescriptionForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const shouldPrint = event.submitter?.value === 'save-and-print';
+    const action = event.submitter?.value || 'save';
+    const shouldPrint = action === 'save-and-print';
+    const shouldComplete = action === 'save-and-complete';
     if (!canWriteConsultationPrescriptions()) {
       showToast('Your account does not have permission to write prescriptions.');
       return;
@@ -15248,8 +15582,14 @@
     const patientId = String(form.elements.namedItem('patientId').value || '');
     const consultationId = String(form.elements.namedItem('consultationId').value || '');
     const submitButtons = [...form.querySelectorAll('button[type="submit"]')];
+    let completionWarning = '';
     submitButtons.forEach((button) => { button.disabled = true; });
     try {
+      if (!consultationReviewAcknowledged) {
+        renderConsultationReview();
+        showToast('Review and confirm the consultation before saving.');
+        return;
+      }
       const payload = buildConsultationPrescriptionPayload(form);
       if (!payload.visitDate || !payload.doctorName.trim()) {
         throw new Error('Enter the consultation date and doctor name in the Clinical section.');
@@ -15267,15 +15607,37 @@
         savedPrescription = saveLocalConsultationPrescription(patientId, payload);
       }
       consultationPrescriptionHasChanges = false;
+      consultationReviewAcknowledged = false;
+      const draftKey = consultationDraftKey(patientId, String(payload.encounterId || consultationId || ''));
+      localStorage.removeItem(draftKey);
+      consultationDraftSnapshot = null;
       closeModal(document.getElementById('consultationPrescriptionModal'));
+      if (shouldComplete) {
+        const queueEntry = (data.queueTokens || []).find((item) =>
+          item.encounterId === (payload.encounterId || consultationId)
+          || item.id === activeDoctorQueueTokenId
+        );
+        if (queueEntry) {
+          try {
+            await updateQueueEntry(queueEntry.id, 'COMPLETED');
+          } catch (error) {
+            console.error('Prescription saved, but the visit could not be completed.', error);
+            completionWarning = 'Prescription saved, but the visit could not be completed.';
+          }
+        } else {
+          completionWarning = 'Prescription saved, but the queue entry was not found to complete.';
+        }
+      }
       await openPatientRecords(patientId);
       const savedEncounterId = savedPrescription?.encounterId || consultationId || payload.encounterId;
       const savedRecord = getPatientRecords(patientId).find((record) => record.id === savedEncounterId);
       const savedVersion = savedRecord?.prescriptionVersions?.find((version) => version.id === savedPrescription?.id)
         || savedRecord?.prescriptionVersions?.[0];
-      showToast(consultationId
-        ? 'Prescription revision saved. Previous versions remain in the history.'
-        : 'Consultation and prescription saved.');
+      showToast(completionWarning || (shouldComplete
+        ? 'Consultation saved and visit completed.'
+        : consultationId
+          ? 'Prescription revision saved. Previous versions remain in the history.'
+          : 'Consultation and prescription saved.'));
       if (shouldPrint && savedRecord && savedVersion) {
         openPrescriptionPrint(patientId, savedRecord.id, savedVersion.id, true);
       }

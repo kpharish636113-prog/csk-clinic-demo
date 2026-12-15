@@ -917,6 +917,13 @@
   gap: 12px;
 }
 
+#consultationPatientHeader {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  box-shadow: 0 10px 24px rgba(16, 39, 68, .12);
+}
+
 .consultation-patient-identity,
 .consultation-header-actions,
 .consultation-vitals-heading {
@@ -1738,6 +1745,26 @@
   .consultation-vitals-form {
     grid-template-columns: repeat(2, minmax(100px, 1fr));
   }
+
+  .consultation-review-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .consultation-review-heading,
+  .consultation-review-actions,
+  .consultation-progress-card > div:first-child {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .consultation-form-footer {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .consultation-form-footer .button {
+    width: 100%;
+  }
 }
 
 .rx-form-section {
@@ -2197,6 +2224,159 @@
   background: #fff;
 }
 
+.consultation-progress-card {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid #cde4de;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #edf9f5, #eff6ff);
+}
+
+.consultation-progress-card > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.consultation-progress-card b {
+  color: #087864;
+  font-size: 13px;
+}
+
+.consultation-progress-card span {
+  color: #53677d;
+  font-size: 11px;
+}
+
+.consultation-progress-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #dce6ea;
+}
+
+.consultation-progress-track > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #087864, #0da99b, #3b82f6);
+  transition: width .25s ease;
+}
+
+.consultation-review-panel {
+  margin: 12px 0;
+  padding: 16px;
+  border: 2px solid #a8d7ce;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 14px 34px rgba(16, 39, 68, .12);
+}
+
+.consultation-review-heading,
+.consultation-review-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.consultation-review-heading h3 {
+  margin: 0;
+  color: #142b45;
+  font-size: 17px;
+}
+
+.consultation-review-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.consultation-review-grid article {
+  padding: 12px;
+  border: 1px solid #dce7ec;
+  border-radius: 10px;
+  background: #f8fbfc;
+}
+
+.consultation-review-grid h4 {
+  margin: 0 0 8px;
+  color: #087864;
+  font-size: 12px;
+  text-transform: uppercase;
+}
+
+.consultation-review-grid p,
+.consultation-review-grid li {
+  color: #41576d;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.consultation-review-grid ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.consultation-review-actions {
+  padding-top: 12px;
+  border-top: 1px solid #e1e8ef;
+  color: #53677d;
+  font-size: 11px;
+}
+
+.consultation-review-empty,
+.consultation-review-error {
+  color: #718096;
+  font-size: 11px;
+}
+
+.consultation-form-footer .button-success {
+  border: 1px solid #087864;
+  background: #087864;
+  color: #fff;
+}
+
+.doctor-favorite-medicines,
+.doctor-common-investigations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 12px;
+}
+
+.doctor-favorite-medicines > span,
+.doctor-common-investigations > span {
+  color: #087864;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+.doctor-favorite-medicines button,
+.doctor-common-investigations button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid #b8dad4;
+  border-radius: 999px;
+  background: #fff;
+  color: #087864;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.doctor-favorite-medicines button:hover,
+.doctor-common-investigations button:hover {
+  background: #087864;
+  color: #fff;
+}
+
 [data-consultation-panel="prescription"] .rx-form-section {
   margin: 0 0 12px;
   padding: 12px 14px;
@@ -2409,6 +2589,26 @@
   color: #263c55;
   cursor: pointer;
   text-align: left;
+}
+
+[data-consultation-panel="prescription"] .rx-medicine-suggestion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  align-items: stretch;
+  gap: 4px;
+}
+
+[data-consultation-panel="prescription"] .rx-medicine-suggestion > button:first-child {
+  min-width: 0;
+}
+
+[data-consultation-panel="prescription"] .rx-favorite-toggle {
+  display: grid !important;
+  place-items: center;
+  width: 36px !important;
+  padding: 0 !important;
+  color: #c07a12 !important;
+  font-size: 18px !important;
 }
 
 [data-consultation-panel="prescription"] .rx-medicine-autocomplete button:hover,

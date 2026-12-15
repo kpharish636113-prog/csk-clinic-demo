@@ -1301,7 +1301,7 @@
                 </div>
                 <button type="button" class="clinical-icon-button" data-clear-symptom aria-label="Clear symptom">×</button>
               </div>
-              <div class="clinical-inline-actions"><button type="button" class="clinical-add-button" data-add-symptom>＋ Add symptom</button><span>Quick add:</span><button type="button" class="clinical-chip clinical-chip-added">＋ hgf</button></div>
+              <div class="clinical-inline-actions"><button type="button" class="clinical-add-button" data-add-symptom>＋ Add symptom</button></div>
             </section>
             <section class="clinical-reference-section history-section">
               <h3>HISTORY</h3>
@@ -1354,6 +1354,14 @@
               <button type="button" data-rx-custom="injections">＋ Injection</button>
               <button type="button" id="quickAddInvestigation">＋ Investigation</button>
               <button type="button" data-consultation-tab="advice">＋ Advice</button>
+            </div>
+            <div class="doctor-favorite-medicines" id="doctorFavoriteMedicines" aria-label="Frequent medicines"></div>
+            <div class="doctor-common-investigations" aria-label="Common investigations">
+              <span>COMMON TESTS</span>
+              <button type="button" data-quick-investigation="Complete blood count (CBC)">CBC</button>
+              <button type="button" data-quick-investigation="Random blood sugar (RBS)">RBS</button>
+              <button type="button" data-quick-investigation="Urine routine examination">Urine routine</button>
+              <button type="button" data-quick-investigation="Chest X-ray">Chest X-ray</button>
             </div>
             <div class="rx-section-heading"><div><h3>Medication</h3><label class="rx-language-select">Prescription language<select id="prescriptionOutputLanguage"><option value="both">English + Tamil</option><option value="english">English</option><option value="tamil">Tamil</option></select></label><small class="rx-language-note">Standard labels are translated; doctor-entered text stays as entered.</small></div><button class="button button-light button-small" type="button" data-rx-custom="tablets"><span aria-hidden="true">＋</span> Add medicine</button></div>
             <datalist id="rxFrequencyOptions"><option value="1-0-0" label="Morning only"></option><option value="0-1-0" label="Afternoon only"></option><option value="0-0-1" label="Night only"></option><option value="1-0-1" label="Morning + Night"></option><option value="1-1-0" label="Morning + Afternoon"></option><option value="0-1-1" label="Afternoon + Night"></option><option value="1-1-1" label="Morning + Afternoon + Night"></option><option value="1-1-1-1" label="Morning + Afternoon + Evening + Night"></option><option value="1-0-0-1" label="Morning + Night (four-slot schedule)"></option><option value="0-0-0-1" label="Night only (four-slot schedule)"></option></datalist>
@@ -1449,8 +1457,17 @@
           <section id="consultationHistoryMainPanel" class="consultation-history-panel hidden" aria-label="Previous patient visits">
             <div id="consultationHistoryContent"></div>
           </section>
-          <div class="consultation-draft-banner"><b>Unsaved draft found</b><span>from 23/11/2026, 23:05:38 — this consultation was not saved.</span><button type="button" class="clinical-draft-restore">Restore It</button><button type="button" class="clinical-draft-discard">Discard</button></div>
-          <div class="form-actions consultation-form-footer"><button type="button" class="button button-light" data-cancel-consultation>Cancel</button><button class="button button-primary" type="submit" name="prescriptionAction" value="save">Save prescription</button><button class="button button-secondary" type="submit" name="prescriptionAction" value="save-and-print">Save &amp; print prescription</button></div>
+          <div class="consultation-draft-banner hidden" id="consultationDraftBanner"><b>Unsaved consultation draft</b><span id="consultationDraftStatus">A draft is available for this visit.</span><button type="button" class="clinical-draft-restore">Restore draft</button><button type="button" class="clinical-draft-discard">Discard</button></div>
+          <section class="consultation-progress-card" aria-label="Consultation completion">
+            <div><b id="consultationProgressText">0% complete</b><span id="consultationProgressDetail">Add patient, diagnosis and prescription details.</span></div>
+            <div class="consultation-progress-track"><span id="consultationProgressBar"></span></div>
+          </section>
+          <section class="consultation-review-panel hidden" id="consultationReviewPanel">
+            <div class="consultation-review-heading"><div><p class="eyebrow">FINAL REVIEW</p><h3>Review before saving</h3></div><button type="button" class="button button-light button-small" id="consultationReviewClose">Close review</button></div>
+            <div id="consultationReviewContent"></div>
+            <div class="consultation-review-actions"><span>Confirm that diagnosis, medicines, investigations and advice are correct.</span><button type="button" class="button button-primary" id="consultationReviewConfirm">Confirm review</button></div>
+          </section>
+          <div class="form-actions consultation-form-footer"><button type="button" class="button button-light" data-cancel-consultation>Cancel</button><button type="button" class="button button-light" id="consultationReviewButton">Review consultation</button><button class="button button-primary" type="submit" name="prescriptionAction" value="save">Save prescription</button><button class="button button-secondary" type="submit" name="prescriptionAction" value="save-and-print">Save &amp; print</button><button class="button button-success" type="submit" name="prescriptionAction" value="save-and-complete">Save &amp; complete visit</button></div>
         </form>
       </div>
     </div>
