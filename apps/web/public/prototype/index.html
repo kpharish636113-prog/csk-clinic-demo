@@ -9,16 +9,16 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="clinic.css?v=20261213-admin-doctor-code-v1" />
+    <link rel="stylesheet" href="clinic.css?v=20261216-auth-lock-v1" />
     <link rel="stylesheet" href="medicine-import.css?v=20261214-v1" />
     <link rel="stylesheet" href="persistence-safety.css?v=20261209-sign-in-banner-v1" />
     <link rel="stylesheet" href="dashboard-enhancements.css?v=20261213-account-menu-fit-v2" />
-    <link rel="stylesheet" href="patient-records.css?v=20261215-realtime-v1" />
+    <link rel="stylesheet" href="patient-records.css?v=20261216-doctor-safety-v1" />
     <link rel="stylesheet" href="patient-module.css?v=20261203-patient-registration-v1" />
     <link rel="stylesheet" href="billing-print.css" />
     <link rel="stylesheet" href="brand.css?v=20261113-clinic-logo" />
     <link rel="stylesheet" href="pharmacy-dashboard.css" />
-    <link rel="stylesheet" href="prescriptions.css?v=20261127-prescription-pos" />
+    <link rel="stylesheet" href="prescriptions.css?v=20261217-pharmacy-rx-queue-v1" />
     <link rel="stylesheet" href="clinic-overhaul.css?v=20261215-invoice-columns-v1" />
     <link rel="stylesheet" href="finance.css?v=20261203-finance-payroll-v1" />
     <link rel="stylesheet" href="patient-intake.css?v=20261129-v1" />
@@ -64,7 +64,7 @@
               <input name="accessCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="cskLoginAccessCodeHelp" />
               <small class="csk-login-code-help" id="cskLoginAccessCodeHelp">Enter the 6-digit code provided by your clinic administrator.</small>
             </label>
-            <label class="csk-login-remember"><input type="checkbox" checked disabled /> Sign-in ends when this tab closes</label>
+            <label class="csk-login-remember"><input type="checkbox" checked disabled /> Sign in again after reloading or closing this page</label>
             <p class="csk-login-error hidden" id="cskLoginGateError" role="alert"></p>
             <button class="csk-login-submit" type="submit">Sign in securely</button>
           </form>
@@ -289,7 +289,7 @@
           </section>
 
           <section class="view" id="doctor">
-            <div class="page-heading"><div><p class="eyebrow">DOCTOR WORKSPACE</p><h1>OPD queue · Today</h1><p class="muted"><b>Dr. C. Selvakumar</b> · MBBS, M.D.</p><p class="muted">Checked-in patients appear here automatically. Select a patient to review their record and begin consultation.</p></div><div class="doctor-heading-actions"><div class="doctor-api-controls"><span id="doctorApiConnectionLabel" aria-live="polite">Not connected to clinic API</span><button class="button button-primary button-small" type="button" id="doctorApiConnectButton">Connect to clinic API</button><button class="button button-light button-small hidden" type="button" id="doctorApiDisconnectButton">Disconnect</button></div><span class="doctor-realtime-status" id="doctorRealtimeStatus" aria-live="polite">Automatic queue sync</span><button class="button button-light" type="button" data-realtime-sound-toggle aria-pressed="false">🔇 Sound off</button><button class="button button-light" type="button" id="refreshDoctorQueue">Refresh queue</button></div></div>
+            <div class="page-heading"><div><p class="eyebrow">DOCTOR WORKSPACE</p><h1>OPD queue · Today</h1><p class="muted">Signed in as <b id="doctorWorkspaceClinicianName">Doctor account</b></p><p class="muted">Checked-in patients appear here automatically. Select a patient to review their record and begin consultation.</p></div><div class="doctor-heading-actions"><div class="doctor-api-controls"><span id="doctorApiConnectionLabel" aria-live="polite">Not connected to clinic API</span><button class="button button-primary button-small" type="button" id="doctorApiConnectButton">Connect to clinic API</button><button class="button button-light button-small hidden" type="button" id="doctorApiDisconnectButton">Disconnect</button></div><span class="doctor-realtime-status" id="doctorRealtimeStatus" aria-live="polite">Automatic queue sync</span><button class="button button-light" type="button" data-realtime-sound-toggle aria-pressed="false">🔇 Sound off</button><button class="button button-light" type="button" id="refreshDoctorQueue">Refresh queue</button></div></div>
             <div class="doctor-realtime-notifications" id="doctorRealtimeNotifications" aria-live="polite" aria-atomic="false"></div>
             <div class="doctor-workspace-layout">
               <aside class="doctor-queue-panel">
@@ -432,16 +432,22 @@
               </div>
             </div>
             <div class="pharmacy-tab-panel hidden" id="pharmacyPos" role="tabpanel">
+              <article class="pharmacy-card pharmacy-prescription-queue">
+                <div class="pharmacy-card-heading"><div><h2>Prescription queue</h2><p id="pharmacyPrescriptionQueueStatus" role="status">Refresh to check finalized prescriptions awaiting pharmacy.</p></div><button class="button button-light button-small" type="button" id="refreshPharmacyPrescriptionQueue">Refresh prescriptions</button></div>
+                <div class="table-scroll"><table><thead><tr><th>Token</th><th>Patient</th><th>Consultation</th><th>Doctor</th><th>Medicines / injections</th><th>Availability</th><th>Action</th></tr></thead><tbody id="pharmacyPrescriptionQueueRows"></tbody></table></div>
+                <div class="empty-state hidden" id="pharmacyPrescriptionQueueEmpty"><b>No pending prescriptions</b><p>Finalized prescriptions with remaining items will appear here.</p></div>
+              </article>
               <div class="pharmacy-pos-workspace">
                 <div class="pharmacy-pos-left">
                   <article class="pharmacy-card pharmacy-pos-patient">
                     <div class="pharmacy-pos-search-row"><label class="pharmacy-pos-search"><span aria-hidden="true">⌕</span><input id="pharmacyPosPatientSearch" type="search" list="pharmacyPosPatientOptions" placeholder="Search patient by name / mobile / UHID" /></label><datalist id="pharmacyPosPatientOptions"></datalist><button class="button button-light" type="button" id="pharmacyPosLoadPrescription">℞ Load prescription</button></div>
+                    <label class="pharmacy-pos-prescription-select">Prescription<select id="pharmacyPosPrescriptionSelect" aria-label="Select prescription"><option value="">Select a patient first</option></select></label>
                     <div class="pharmacy-pos-patient-summary hidden" id="pharmacyPosPatientSummary"></div>
                     <p class="pharmacy-pos-rx-note hidden" id="pharmacyPosPrescriptionNote"></p>
                   </article>
                   <article class="pharmacy-card pharmacy-pos-items-card">
-                    <div class="pharmacy-card-heading"><div><h2>Bill Items</h2><p id="pharmacyPosItemCount">0 lines · 0 units</p></div></div>
-                    <div class="table-scroll pharmacy-pos-items-scroll"><table><thead><tr><th>Medicine</th><th>Batch · Exp</th><th>Qty</th><th>MRP</th><th>Amount</th><th></th></tr></thead><tbody id="pharmacyPosItemsTable"></tbody></table></div>
+                    <div class="pharmacy-card-heading"><div><h2>Prescription &amp; Bill Items</h2><p id="pharmacyPosItemCount">0 billable lines · 0 units</p></div></div>
+                    <div class="table-scroll pharmacy-pos-items-scroll"><table><thead><tr><th>No.</th><th>Medicine / Injection</th><th>Stock</th><th>Rx Qty</th><th>Dispense Qty</th><th>Unit Price</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody id="pharmacyPosItemsTable"></tbody></table></div>
                     <div class="empty-state pharmacy-pos-empty" id="pharmacyPosEmpty"><span>✚</span><b>No bill items yet</b><p>Load a prescription or search inventory below.</p></div>
                     <div class="pharmacy-pos-medicine-search"><label class="pharmacy-pos-search"><span aria-hidden="true">⌕</span><input id="pharmacyPosMedicineSearch" type="search" placeholder="Search medicine to add to bill..." /></label><div class="pharmacy-pos-suggestions hidden" id="pharmacyPosMedicineSuggestions"></div></div>
                   </article>
@@ -1282,6 +1288,12 @@
               <span>CLINICAL TEMPLATES</span>
               <div id="doctorClinicalTemplates" aria-label="Clinical templates"></div>
               <div id="doctorTemplateFavorites" aria-label="Favourite clinical templates"></div>
+              <div class="doctor-template-imports">
+                <button type="button" class="button button-light button-small" id="importPrescriptionTemplatesButton">Import prescription Excel</button>
+                <input type="file" accept=".xlsx,.xls" class="hidden" id="prescriptionTemplateExcelInput" />
+                <button type="button" class="button button-light button-small" id="importConsumableBundlesButton">Import consumables Excel</button>
+                <input type="file" accept=".xlsx,.xls" class="hidden" id="consumableBundleExcelInput" />
+              </div>
             </div>
             <div class="form-grid consultation-meta-fields">
               <label>Consultation date<input name="visitDate" type="date" /></label>
@@ -1369,16 +1381,16 @@
               <button type="button" data-quick-investigation="Urine routine examination">Urine routine</button>
               <button type="button" data-quick-investigation="Chest X-ray">Chest X-ray</button>
             </div>
-            <div class="rx-section-heading"><div><h3>Medication</h3><label class="rx-language-select">Prescription language<select id="prescriptionOutputLanguage"><option value="both">English + Tamil</option><option value="english">English</option><option value="tamil">Tamil</option></select></label><small class="rx-language-note">Standard labels are translated; doctor-entered text stays as entered.</small></div><button class="button button-light button-small" type="button" data-rx-custom="tablets"><span aria-hidden="true">＋</span> Add medicine</button></div>
+            <div class="rx-section-heading"><div><h3>Medication</h3><label class="rx-language-select">Prescription language<select id="prescriptionOutputLanguage"><option value="both">English + Tamil</option><option value="english">English</option><option value="tamil">Tamil</option></select></label><small class="rx-language-note">Standard labels are translated; doctor-entered text stays as entered.</small></div><button class="button button-primary button-small" type="button" data-rx-custom="tablets"><span aria-hidden="true">＋</span> Add medicine</button></div>
             <datalist id="rxFrequencyOptions"><option value="1-0-0" label="Morning only"></option><option value="0-1-0" label="Afternoon only"></option><option value="0-0-1" label="Night only"></option><option value="1-0-1" label="Morning + Night"></option><option value="1-1-0" label="Morning + Afternoon"></option><option value="0-1-1" label="Afternoon + Night"></option><option value="1-1-1" label="Morning + Afternoon + Night"></option><option value="1-1-1-1" label="Morning + Afternoon + Evening + Night"></option><option value="1-0-0-1" label="Morning + Night (four-slot schedule)"></option><option value="0-0-0-1" label="Night only (four-slot schedule)"></option></datalist>
             <datalist id="rxCustomFrequencyOptions"><option value="Once daily"></option><option value="Twice daily"></option><option value="Three times daily"></option><option value="Four times daily"></option></datalist>
             <datalist id="rxInstructionOptions"><option value="Before food"></option><option value="After food"></option><option value="With food"></option><option value="Any time"></option></datalist>
             <details class="rx-catalog-search">
               <summary>Search clinic medicine database</summary>
               <div class="rx-medicine-search"><input type="search" data-rx-search="tablets" placeholder="Search clinic medicine database" aria-label="Search tablet medicines" /><button class="button button-light button-small" type="button" data-rx-search-button="tablets">Search</button></div>
-              <div class="rx-medicine-results" data-rx-results="tablets"></div>
+              <div class="rx-medicine-results" data-rx-results="tablets" aria-live="polite"></div>
             </details>
-            <div class="rx-medication-rows" data-rx-rows="tablets"></div>
+            <div class="rx-entry-table-wrap"><table class="rx-entry-editor" aria-label="Prescription medicines"><thead><tr><th>S.No</th><th>Medicine</th><th>Type</th><th>Strength</th><th>Dose</th><th>Morning</th><th>Afternoon</th><th>Night</th><th>Days</th><th>Food</th><th>Instructions</th><th>Actions</th></tr></thead><tbody data-rx-rows="tablets"></tbody></table></div>
           </section>
 
           <section class="rx-form-section">
@@ -1397,15 +1409,16 @@
           <section class="rx-form-section">
             <div class="rx-section-heading">
               <div><h3>Injections &amp; procedures</h3><p class="rx-section-caption">Clinic administration order · not dispensed</p></div>
-              <button class="button button-light button-small" type="button" data-rx-custom="injections">＋ Add injection / procedure</button>
+              <button class="button button-primary button-small" type="button" data-rx-custom="injections">＋ Add injection / procedure</button>
             </div>
             <details class="rx-catalog-search">
               <summary>Search clinic medicine database</summary>
               <div class="rx-medicine-search"><input type="search" data-rx-search="injections" placeholder="Search clinic medicine database" aria-label="Search injection medicines" /><button class="button button-light button-small" type="button" data-rx-search-button="injections">Search</button><button class="button button-light button-small" type="button" data-rx-custom="injections">＋ Custom medicine</button></div>
               <div class="rx-preset-list" aria-label="Common injection medicines"><button type="button" data-rx-preset="injections" data-name="Paracetamol">Paracetamol</button><button type="button" data-rx-preset="injections" data-name="CPM">CPM</button><button type="button" data-rx-preset="injections" data-name="Ondansetron">Ondansetron</button><button type="button" data-rx-preset="injections" data-name="Diclofenac">Diclofenac</button><button type="button" data-rx-preset="injections" data-name="Dicyclomine">Dicyclomine</button><button type="button" data-rx-preset="injections" data-name="Dexamethasone">Dexamethasone</button></div>
-              <div class="rx-medicine-results" data-rx-results="injections"></div>
+              <div class="rx-medicine-results" data-rx-results="injections" aria-live="polite"></div>
             </details>
-            <div class="rx-medication-rows" data-rx-rows="injections"></div>
+            <datalist id="rxInjectionDoseUnits"><option value="mg"></option><option value="mcg"></option><option value="g"></option><option value="mL"></option><option value="IU"></option><option value="units"></option><option value="mmol"></option></datalist>
+            <div class="rx-entry-table-wrap"><table class="rx-entry-editor rx-injection-editor" aria-label="Prescription injections"><thead><tr><th>S.No</th><th>Injection</th><th>Strength</th><th>Dose</th><th>Unit</th><th>Route</th><th>Frequency</th><th>Days</th><th>Instructions</th><th>Actions</th></tr></thead><tbody data-rx-rows="injections"></tbody></table></div>
           </section>
 
           <details class="rx-additional-orders">
@@ -1540,7 +1553,7 @@
     <script src="api-config.js?v=20261214-local-api-v1"></script>
     <script src="assets/qrcode.min.js"></script>
     <script src="medicine-rate-import-data.js?v=20261214-v1"></script>
-    <script src="clinic.js?v=20261215-realtime-v1"></script>
+    <script src="clinic.js?v=20261217-pharmacy-rx-queue-v1"></script>
     <script src="clinic-overhaul.js?v=20261129-v1"></script>
     <script src="csk-premium.js?v=20261214-premium-v1"></script>
   </body>

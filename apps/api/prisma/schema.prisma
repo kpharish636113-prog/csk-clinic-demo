@@ -142,6 +142,33 @@ enum PrescriptionMedicationSection {
   TABLET
 }
 
+enum PrescriptionMedicineForm {
+  TABLET
+  CAPSULE
+  SYRUP
+  DROPS
+  CREAM
+  OINTMENT
+  OTHER
+}
+
+enum PrescriptionTemplateStatus {
+  DRAFT
+  PENDING_VERIFICATION
+  APPROVED
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum ConsumableBundleStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  INACTIVE
+  ARCHIVED
+}
+
 enum AppointmentSlotStatus {
   AVAILABLE
   BOOKED
@@ -361,6 +388,8 @@ model Clinic {
   personalHistories         PatientPersonalHistory[]
   femaleHistories           PatientFemaleHistory[]
   notifications             Notification[]
+  prescriptionTemplates     PrescriptionTemplate[]
+  consumableBundles         ConsumableBundle[]
   formOptions               ClinicFormOption[]
 }
 
@@ -1564,12 +1593,15 @@ model PrescriptionMedication {
   prescriptionId String                        @db.Uuid
   medicineId     String?                       @db.Uuid
   section        PrescriptionMedicationSection
+  medicineForm   PrescriptionMedicineForm?
+  sortOrder      Int                           @default(0)
   name           String
   genericName    String?
   brand          String?
   manufacturer   String?
   strength       String?
   dosage         String
+  doseUnit       String?
   frequency      String
   route          String?
   combination    String?
@@ -1611,6 +1643,92 @@ model PrescriptionDispense {
   @@unique([clinicId, id])
   @@unique([clinicId, stockMovementId])
   @@index([clinicId, prescriptionMedicationId, createdAt])
+}
+
+model PrescriptionTemplate {
+  id             String                    @id @default(uuid()) @db.Uuid
+  clinicId       String                    @db.Uuid
+  sourceRowKey   String
+  diagnosis      String
+  templateNumber String
+  name           String
+  status         PrescriptionTemplateStatus @default(DRAFT)
+  version        Int                       @default(1)
+  favourite      Boolean                   @default(false)
+  sourceSheet    String?
+  sourceRow      Int?
+  sourceNote     String?
+  createdById    String                    @db.Uuid
+  approvedById   String?                   @db.Uuid
+  approvedAt     DateTime?
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+  items          PrescriptionTemplateItem[]
+  clinic         Clinic                    @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, sourceRowKey])
+  @@unique([clinicId, id])
+  @@index([clinicId, diagnosis, status])
+}
+
+model PrescriptionTemplateItem {
+  id             String               @id @default(uuid()) @db.Uuid
+  clinicId       String               @db.Uuid
+  templateId     String               @db.Uuid
+  sortOrder      Int                  @default(0)
+  medicationName String
+  dosageFrequency String?
+  quantityVolume String?
+  duration       String?
+  instructions   String?
+  verification   String?
+  sourceRow      Int?
+  createdAt      DateTime             @default(now())
+  template       PrescriptionTemplate @relation(fields: [clinicId, templateId], references: [clinicId, id], onDelete: Cascade)
+
+  @@unique([clinicId, id])
+  @@index([clinicId, templateId, sortOrder])
+}
+
+model ConsumableBundle {
+  id             String                  @id @default(uuid()) @db.Uuid
+  clinicId       String                  @db.Uuid
+  sourceRowKey   String
+  drugOrFluidName String
+  strength       String?
+  status         ConsumableBundleStatus @default(DRAFT)
+  version        Int                     @default(1)
+  sourceSheet    String?
+  sourceRow      Int?
+  sourceNote     String?
+  createdById    String                  @db.Uuid
+  approvedById   String?                 @db.Uuid
+  approvedAt     DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  items          ConsumableBundleItem[]
+  clinic         Clinic                  @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, sourceRowKey])
+  @@unique([clinicId, id])
+  @@index([clinicId, drugOrFluidName, status])
+}
+
+model ConsumableBundleItem {
+  id             String          @id @default(uuid()) @db.Uuid
+  clinicId       String          @db.Uuid
+  bundleId       String          @db.Uuid
+  sortOrder      Int             @default(0)
+  consumableName String
+  typeOrNote     String?
+  quantityPerUse Int             @default(1)
+  alternativeGroup String?
+  required       Boolean         @default(true)
+  sourceRow      Int?
+  bundle         ConsumableBundle @relation(fields: [clinicId, bundleId], references: [clinicId, id], onDelete: Cascade)
+
+  @@unique([clinicId, id])
+  @@index([clinicId, bundleId, sortOrder])
 }
 
 model ClinicService {

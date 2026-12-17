@@ -21,6 +21,7 @@ import { AuditModule } from './audit/audit.module';
 import { LaboratoryModule } from './laboratory/laboratory.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { ReportsModule } from './reports/reports.module';
+import { ClinicalImportsModule } from './clinical-imports/clinical-imports.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { ReportsModule } from './reports/reports.module';
     LaboratoryModule,
     NotificationsModule,
     ReportsModule,
+    ClinicalImportsModule,
   ],
   controllers: [HealthController],
   providers: [

@@ -288,14 +288,21 @@
   let activePatientHistory = null;
   let prescriptionWorkspaceRows = [];
   let pharmacyPosPrescription = null;
+  let pharmacyPosPrescriptionRows = [];
   let pharmacyPosPatientId = '';
   let pharmacyPosCart = [];
+  let pharmacyPosSkipped = [];
+  let pharmacyPosLoadRequestId = 0;
+  let pharmacyPrescriptionRefreshRequestId = 0;
+  let pharmacyPosPendingMedicineLinkKey = '';
   let pharmacyPosPayment = 'Cash';
   let pharmacyPosDiscount = 0;
   let activePatientVitals = [];
   let activePatientVitalsRange = 'all';
   let activePatientVitalsChartType = 'line';
   let activeDoctorQueueTokenId = '';
+  let doctorChartLoadingTokenId = '';
+  let doctorChartLoadError = '';
   let activeDoctorWorkspaceTab = 'overview';
   let activeDoctorPatientHistory = null;
   let activeDoctorVitals = [];
@@ -429,11 +436,6 @@
     }
     apiAccessToken = token;
     apiUser = user || null;
-    try {
-      sessionStorage.setItem(TAB_SESSION_KEY, 'active');
-    } catch (error) {
-      console.warn('Unable to persist the tab-bound clinic session.', error);
-    }
     try {
       localStorage.removeItem('csk-clinic-demo-api-token');
       localStorage.removeItem('csk-clinic-demo-api-user');
@@ -776,7 +778,7 @@
     if (WORKSPACE_MODE === 'nurse'
       && !['nurse', 'patients', 'appointments', 'prescriptions', 'consumables', 'pharmacy'].includes(section)) return false;
     if (WORKSPACE_MODE === 'front-office'
-      && !['overview', 'patients', 'appointments', 'consumables', 'pharmacy', 'billing'].includes(section)) return false;
+      && !['overview', 'patients', 'appointments', 'prescriptions', 'consumables', 'pharmacy', 'billing'].includes(section)) return false;
     const access = {
       overview: staffHasPermission('dashboard', 'view'),
       appointments: staffHasPermission('front_desk', 'view') || staffHasPermission('queue_management', 'view'),
@@ -802,6 +804,7 @@
     document.querySelectorAll('.nav-link[data-section]').forEach((link) => {
       link.classList.toggle('hidden', !canViewClinicSection(link.dataset.section));
     });
+    applyPharmacyWorkspaceVisibility();
     const navigation = document.querySelector('.navigation');
     let activeCategory = null;
     let categoryHasVisibleLink = false;
@@ -3552,7 +3555,7 @@
           <label class="form-full ${isAdminDoctorPortalMode() ? '' : 'hidden'}">Admin + Doctor security code <span>*</span>
             <input name="accessCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" ${isAdminDoctorPortalMode() ? 'required' : ''} />
           </label>
-          <p class="form-full csk-login-session-help">Your sign-in stays active while this tab is open.</p>
+          <p class="form-full csk-login-session-help">For security, reloading this page requires you to sign in again.</p>
           <div class="form-full csk-login-options"><button type="button" id="cskForgotPassword">Forgot password?</button></div>
           <p id="cskLoginError" class="csk-login-error hidden" role="alert"></p>
           <div class="form-actions"><button type="submit" class="button button-primary button-wide">Sign in securely</button></div>
@@ -3630,63 +3633,27 @@
     }
   }
 
-  async function restoreApiSession() {
-    let hasTabSession = false;
+  async function clearPreviousTabSession() {
     try {
-      hasTabSession = sessionStorage.getItem(TAB_SESSION_KEY) === 'active';
+      await fetchWithTimeout(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+      }, 8000);
     } catch (error) {
-      console.warn('Unable to read the tab-bound clinic session.', error);
+      console.warn('Unable to clear a previous clinic session.', error);
     }
-    if (!hasTabSession) {
-      try {
-        await fetch(`${API_BASE_URL}/auth/logout`, {
-          method: 'POST',
-          credentials: 'include',
-        });
-      } catch (error) {
-        console.warn('Unable to clear a previous clinic session.', error);
-      }
-      clearApiSession();
-      return false;
-    }
-    const response = await fetchWithTimeout(`${API_BASE_URL}/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-    }, 8000);
-    if (response.status === 401 || response.status === 403) {
-      clearApiSession();
-      clinicConnectionState.authentication = 'unauthenticated';
-      return false;
-    }
-    if (!response.ok) {
-      throw new Error(`Session restore failed (${response.status}).`);
-    }
-    const result = await response.json();
-    if (!result?.accessToken) throw new Error('Session restore returned no access token.');
-    storeApiSession(result.accessToken, result.user || null);
-    const sessionResponse = await fetchWithTimeout(`${API_BASE_URL}/auth/session`, {
-      method: 'GET',
-      credentials: 'include',
-      headers: { Authorization: `Bearer ${result.accessToken}` },
-    }, 8000);
-    if (!sessionResponse.ok) {
-      clearApiSession();
-      clinicConnectionState.authentication = 'session-expired';
-      return false;
-    }
-    const sessionResult = await sessionResponse.json();
-    if (!sessionResult?.authenticated || !sessionResult?.user) {
-      clearApiSession();
-      clinicConnectionState.authentication = 'session-expired';
-      return false;
-    }
-    storeApiSession(result.accessToken, sessionResult.user);
-    clinicConnectionState.authentication = 'authenticated';
-    return true;
+    clearApiSession();
   }
 
   function showLoginGate() {
     updateLoginGateWorkspace();
+    document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((modal) => {
+      modal.classList.add('hidden');
+    });
+    document.querySelectorAll('.header-popover:not(.hidden)').forEach((popover) => {
+      popover.classList.add('hidden');
+    });
+    document.body.style.overflow = '';
     document.getElementById('cskLoginGate')?.classList.remove('hidden');
     document.documentElement.classList.add('csk-login-pending');
   }
@@ -3754,6 +3721,10 @@
   }
 
   function activateWorkspace(workspace, section, options = {}) {
+    if (!getStoredApiToken()) {
+      showLoginGate();
+      return;
+    }
     notifyParentWorkspace(workspace);
     updateWorkspaceRoute(workspace, section);
     applyRoleNavigationVisibility();
@@ -4214,6 +4185,7 @@
     }
   }
   function openModal(id) {
+    if (document.documentElement.classList.contains('csk-login-pending')) return;
     const modal = document.getElementById(id);
     if (!modal) return;
     modal.classList.remove('hidden');
@@ -4247,6 +4219,7 @@
   }
   function requestCloseConsultationPrescription() {
     if (consultationPrescriptionHasChanges) {
+      window.clearTimeout(consultationDraftSaveTimer);
       saveConsultationDraft();
       if (!window.confirm('A draft was saved. Close this consultation?')) return;
     }
@@ -4256,6 +4229,16 @@
 
   function consultationDraftKey(patientId, encounterId) {
     return `cskClinicConsultationDraft:${patientId}:${encounterId}`;
+  }
+
+  function hasStoredConsultationDraft(patientId, encounterId) {
+    if (!patientId || !encounterId) return false;
+    try {
+      return localStorage.getItem(consultationDraftKey(patientId, encounterId)) !== null;
+    } catch (error) {
+      console.error('Unable to check for a saved consultation draft.', error);
+      throw new Error('Unable to verify saved consultation work. Keep the visit open and retry.');
+    }
   }
 
   function getConsultationDraft() {
@@ -4275,11 +4258,31 @@
   function showConsultationDraftBanner() {
     const banner = document.getElementById('consultationDraftBanner');
     const status = document.getElementById('consultationDraftStatus');
+    const form = document.getElementById('consultationPrescriptionForm');
+    const patientId = String(form.elements.namedItem('patientId')?.value || '');
+    const encounterId = String(form.elements.namedItem('encounterId')?.value || '');
+    let draftExists = false;
+    try {
+      draftExists = hasStoredConsultationDraft(patientId, encounterId);
+    } catch (error) {
+      status.textContent = error.message;
+      banner.querySelector('.clinical-draft-restore').disabled = true;
+      banner.classList.remove('hidden');
+      return;
+    }
     consultationDraftSnapshot = getConsultationDraft();
-    if (!consultationDraftSnapshot) {
+    const restoreButton = banner.querySelector('.clinical-draft-restore');
+    if (!draftExists) {
       banner.classList.add('hidden');
       return;
     }
+    if (!consultationDraftSnapshot) {
+      status.textContent = 'The saved draft cannot be read. Discard it before completing this visit.';
+      restoreButton.disabled = true;
+      banner.classList.remove('hidden');
+      return;
+    }
+    restoreButton.disabled = false;
     status.textContent = `Draft saved ${formatDateTime(consultationDraftSnapshot.savedAt)}. Restore it or discard it.`;
     banner.classList.remove('hidden');
   }
@@ -4337,12 +4340,22 @@
   }
 
   function restoreConsultationDraft() {
-    const draft = consultationDraftSnapshot || getConsultationDraft();
+    const draft = getConsultationDraft() || consultationDraftSnapshot;
     if (!draft) {
       showToast('No consultation draft is available.');
       return;
     }
     const form = document.getElementById('consultationPrescriptionForm');
+    const existingNames = [...document.querySelectorAll('.rx-medicine-name [name="name"]')]
+      .map((field) => field.value.trim().toLocaleLowerCase())
+      .filter(Boolean);
+    const alreadyPresent = template.medicines.some((item) =>
+      existingNames.includes(String(item.name || '').trim().toLocaleLowerCase())
+    );
+    if (alreadyPresent && !window.confirm('One or more template medicines already exist in this draft. Append the template again anyway?')) {
+      return;
+    }
+    window.clearTimeout(consultationDraftSaveTimer);
     form.reset();
     form.elements.namedItem('patientId').value = draft.patientId;
     form.elements.namedItem('encounterId').value = draft.encounterId;
@@ -4389,10 +4402,15 @@
     document.getElementById('investigationRows').replaceChildren();
     (draft.payload?.investigations || []).forEach((item) => addPrescriptionInvestigationRow(item));
     const referral = draft.payload?.referral || {};
-    form.elements.namedItem('referralHospitalName').value = referral.hospitalName || '';
-    form.elements.namedItem('referralDoctorName').value = referral.doctorName || '';
-    form.elements.namedItem('referralReason').value = referral.reason || '';
-    form.elements.namedItem('referralNotes').value = referral.notes || '';
+    [
+      ['referralHospitalName', referral.hospitalName],
+      ['referralDoctorName', referral.doctorName],
+      ['referralReason', referral.reason],
+      ['referralNotes', referral.notes],
+    ].forEach(([name, value]) => {
+      const field = form.querySelector(`[name="${name}"]`) || document.querySelector(`[name="${name}"]`);
+      if (field) field.value = value || '';
+    });
     consultationPrescriptionHasChanges = true;
     consultationReviewAcknowledged = false;
     document.getElementById('consultationDraftBanner').classList.add('hidden');
@@ -4443,6 +4461,139 @@
   }
 
   const DOCTOR_CLINICAL_TEMPLATES = [
+    {
+      id: 'viral-fever-template-1',
+      name: 'Viral Fever — Template 1',
+      diagnosisName: 'Viral Fever',
+      status: 'Approved',
+      sourceRowReferences: ['All Templates (Master): rows 3–4'],
+      medicines: [
+        { name: 'T. P 650', dosage: '1-1-1-1', quantity: '1 tab', durationDays: 2, instructions: '', foodTiming: '' },
+        { name: 'Electrol Powder', dosage: 'Dissolve in 1 Litre of water', quantity: '2 packets', durationDays: null, instructions: 'Sip throughout the day', foodTiming: '' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'viral-fever-template-2',
+      name: 'Viral Fever — Template 2',
+      diagnosisName: 'Viral Fever',
+      status: 'Approved',
+      sourceRowReferences: ['All Templates (Master): rows 5–7'],
+      medicines: [
+        { name: 'T. P 650', dosage: '1-1-1-1', quantity: '1 tab', durationDays: 2, instructions: '', foodTiming: '' },
+        { name: 'Electrol Powder', dosage: 'Dissolve in 1 Litre of water', quantity: '2 packets', durationDays: null, instructions: 'Sip throughout the day', foodTiming: '' },
+        { name: 'T. Pantocid', dosage: '1-0-0', quantity: '1 tab', durationDays: 3, instructions: '30 mins Before food', foodTiming: 'Before Food (AC)' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'viral-fever-template-3',
+      name: 'Viral Fever — Template 3',
+      diagnosisName: 'Viral Fever',
+      status: 'Approved',
+      sourceRowReferences: ['All Templates (Master): rows 8–11'],
+      medicines: [
+        { name: 'T. Paracip 650', dosage: '1-1-1-1', quantity: '1 tab', durationDays: 2, instructions: '', foodTiming: '' },
+        { name: 'Electrol Powder', dosage: 'Dissolve in 1 Litre of water', quantity: '2 packets', durationDays: null, instructions: 'Sip throughout the day', foodTiming: '' },
+        { name: 'T. Pantokind', dosage: '1-0-0', quantity: '1 tab', durationDays: 3, instructions: '30 mins Before food', foodTiming: 'Before Food (AC)' },
+        { name: 'T. Alerid 10', dosage: '0-0-1', quantity: '1 tab', durationDays: 3, instructions: '', foodTiming: '' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'viral-fever-template-4',
+      name: 'Viral Fever — Template 4',
+      diagnosisName: 'Viral Fever',
+      status: 'Approved',
+      sourceRowReferences: ['All Templates (Master): rows 12–14'],
+      medicines: [
+        { name: 'T. P 650', dosage: '1-1-1-1', quantity: '1 tab', durationDays: 2, instructions: '', foodTiming: '' },
+        { name: 'C. Omez', dosage: '1-0-1', quantity: '1 cap', durationDays: 3, instructions: '30 mins Before food', foodTiming: 'Before Food (AC)' },
+        { name: 'Syp. Piriton CS', dosage: '0-0-1', quantity: '10 ml', durationDays: 3, instructions: '', foodTiming: '' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'acute-gastritis-template-1',
+      name: 'Acute Gastritis — Template 1',
+      diagnosisName: 'Acute Gastritis',
+      status: 'Approved',
+      medicines: [
+        { name: 'T. Pantokind', dosage: '1-0-0', quantity: '1 tab', durationDays: 10, instructions: '30 mins Before food', foodTiming: 'Before Food (AC)' },
+        { name: 'Syp. Mucaine Gel', dosage: '1-1-1', quantity: '10 ml', durationDays: 5, instructions: 'After food', foodTiming: 'After Food (PC)' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'acute-gastritis-template-2',
+      name: 'Acute Gastritis — Template 2',
+      diagnosisName: 'Acute Gastritis',
+      status: 'Approved',
+      medicines: [
+        { name: 'T. Razo 20', dosage: '1-0-0', quantity: '1 tab', durationDays: 10, instructions: '30 mins Before food', foodTiming: 'Before Food (AC)' },
+        { name: 'Syp. Oxetacaine Gel', dosage: '1-1-1', quantity: '10 ml', durationDays: 5, instructions: 'After food', foodTiming: 'After Food (PC)' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'acute-gastritis-template-3',
+      name: 'Acute Gastritis — Template 3',
+      diagnosisName: 'Acute Gastritis',
+      status: 'Approved',
+      medicines: [
+        { name: 'T. Lancid 30', dosage: '1-0-0', quantity: '1 tab', durationDays: 10, instructions: '30 mins Before food', foodTiming: 'Before Food (AC)' },
+        { name: 'Syp. Macbate', dosage: '1-1-1', quantity: '10 ml', durationDays: 5, instructions: 'After food', foodTiming: 'After Food (PC)' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'acute-gastritis-template-4',
+      name: 'Acute Gastritis — Template 4',
+      diagnosisName: 'Acute Gastritis',
+      status: 'Approved',
+      medicines: [
+        { name: 'T. Vonopen 20', dosage: '1-0-0', quantity: '1 tab', durationDays: 10, instructions: '', foodTiming: '' },
+        { name: 'Syp. Instaraft', dosage: '1-1-1', quantity: '10 ml', durationDays: 5, instructions: 'After food', foodTiming: 'After Food (PC)' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'acute-gastritis-template-5',
+      name: 'Acute Gastritis — Template 5',
+      diagnosisName: 'Acute Gastritis',
+      status: 'Approved',
+      requiresDurationConfirmation: true,
+      medicines: [
+        { name: 'T. Razo-D', dosage: '1-0-0', quantity: '1 tab', durationDays: null, durationText: 'As directed', instructions: '30 mins Before food', foodTiming: 'Before Food (AC)', verification: 'No duration written on sheet' },
+        { name: 'Syp. Mucaine Gel', dosage: '1-1-1', quantity: '10 ml', durationDays: null, durationText: 'As directed', instructions: 'After food', foodTiming: 'After Food (PC)', verification: 'No duration written on sheet' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'acute-gastritis-template-6',
+      name: 'Acute Gastritis — Template 6',
+      diagnosisName: 'Acute Gastritis',
+      status: 'Approved',
+      requiresDurationConfirmation: true,
+      medicines: [
+        { name: 'C. Omez-D', dosage: '1-0-1', quantity: '1 cap', durationDays: null, durationText: 'As directed', instructions: '30 mins Before food', foodTiming: 'Before Food (AC)', verification: 'No duration written on sheet' },
+        { name: 'Syp. Ulgel', dosage: '1-1-1', quantity: '10 ml', durationDays: null, durationText: 'As directed', instructions: 'After food', foodTiming: 'After Food (PC)', verification: 'No duration written on sheet' },
+      ],
+      investigations: [],
+    },
+    {
+      id: 'uti-template-1',
+      name: 'UTI — Template 1',
+      diagnosisName: 'UTI',
+      status: 'Pending Verification',
+      appliesToPatients: false,
+      medicines: [
+        { name: 'Syp. Citralka', dosage: '1-1-1', quantity: '10-15 ml (verify)', durationText: '5 days (verify)', instructions: 'Dilute in water, after food', verification: 'Image blurry — please verify dose & duration' },
+        { name: 'T. Oflox / [Verify name]', dosage: '1-0-1 (verify)', quantity: '1 tab', durationText: '5 days (verify)', instructions: '', verification: 'Image blurry — please verify drug name & duration' },
+        { name: 'T. Urispas', dosage: '1-1-1 (verify)', quantity: '1 tab', durationText: '5 days (verify)', instructions: '', verification: 'Image blurry — please verify drug name & duration' },
+      ],
+      investigations: [],
+    },
     {
       id: 'essential-hypertension',
       name: 'Essential hypertension',
@@ -4537,6 +4688,55 @@
         `<button type="button" data-clinical-template="${escapeHtml(template.id)}">${escapeHtml(template.name)}</button>`
       ).join('')}`
       : '';
+    bindDoctorTemplateExcelImports();
+  }
+
+  function bindDoctorTemplateExcelImports() {
+    const templateButton = document.getElementById('importPrescriptionTemplatesButton');
+    const templateInput = document.getElementById('prescriptionTemplateExcelInput');
+    const bundleButton = document.getElementById('importConsumableBundlesButton');
+    const bundleInput = document.getElementById('consumableBundleExcelInput');
+    if (!templateButton || !templateInput || !bundleButton || !bundleInput) return;
+    templateButton.onclick = () => templateInput.click();
+    bundleButton.onclick = () => bundleInput.click();
+    templateInput.onchange = async () => {
+      const file = templateInput.files?.[0];
+      if (!file) return;
+      if (!isApiConnected()) {
+        showToast('Connect to the clinic API before importing Excel templates.');
+        templateInput.value = '';
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const result = await apiRequest('/clinical-imports/prescription-templates', { method: 'POST', body: form });
+        showToast(`Template import complete: ${result.created} created, ${result.unchanged} unchanged.`);
+      } catch (error) {
+        showToast(error.message || 'Unable to import prescription templates.');
+      } finally {
+        templateInput.value = '';
+      }
+    };
+    bundleInput.onchange = async () => {
+      const file = bundleInput.files?.[0];
+      if (!file) return;
+      if (!isApiConnected()) {
+        showToast('Connect to the clinic API before importing consumable bundles.');
+        bundleInput.value = '';
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const result = await apiRequest('/clinical-imports/consumable-bundles', { method: 'POST', body: form });
+        showToast(`Bundle import complete: ${result.created} created, ${result.unchanged} unchanged.`);
+      } catch (error) {
+        showToast(error.message || 'Unable to import consumable bundles.');
+      } finally {
+        bundleInput.value = '';
+      }
+    };
   }
 
   function toggleDoctorTemplateFavorite(templateId) {
@@ -4554,6 +4754,31 @@
     if (!template) {
       showToast('Clinical template not found.');
       return;
+    }
+    if (template.appliesToPatients === false || template.status === 'Pending Verification') {
+      showToast('This UTI template is pending verification and cannot be applied.');
+      return;
+    }
+    const preview = [
+      template.name,
+      `Diagnosis: ${template.diagnosisName}`,
+      ...template.medicines.map((item) =>
+        `${item.name} — ${item.dosage || 'Dosage not specified'} — ${item.durationText || (item.durationDays ? `${item.durationDays} days` : 'Duration not specified')} — ${item.quantity || 'Quantity not specified'}`
+      ),
+    ].join('\n');
+    if (!window.confirm(`Preview and apply this approved template?\n\n${preview}\n\nOnly the current consultation draft will be changed.`)) {
+      return;
+    }
+    if (template.requiresDurationConfirmation) {
+      const duration = window.prompt('Enter the doctor-approved duration for every As directed item, or leave blank to cancel.', '');
+      if (!duration?.trim()) {
+        showToast('Template application cancelled: duration confirmation is required.');
+        return;
+      }
+      template.medicines.forEach((item) => {
+        item.durationDays = Number.parseInt(duration, 10) || null;
+        item.durationText = duration.trim();
+      });
     }
     const form = document.getElementById('consultationPrescriptionForm');
     const setField = (name, value) => {
@@ -4781,6 +5006,10 @@
     }
   });
   function showView(id, { loadTeamStaff: shouldLoadTeamStaff = true } = {}) {
+    if (!getStoredApiToken()) {
+      showLoginGate();
+      return;
+    }
     const target = document.getElementById(id);
     if (!target || !target.classList.contains('view')) return;
     setDoctorSearchNavigationVisible(false);
@@ -4842,7 +5071,8 @@
     }
     if (id === 'prescriptions') loadPrescriptionWorkspace();
     if (id === 'pharmacy') {
-      setPharmacyTab(['doctor', 'nurse'].includes(WORKSPACE_MODE) ? 'inventory' : 'dashboard');
+      setPharmacyTab(['nurse', 'front-office'].includes(WORKSPACE_MODE) ? 'inventory'
+        : WORKSPACE_MODE === 'doctor' ? 'inventory' : 'dashboard');
       renderMedicines();
       renderPharmacyDashboard();
     }
@@ -6948,7 +7178,7 @@
   }
 
   function prescriptionRowCanBill(row) {
-    return canCreateInvoices() && buildPharmacyPosItems(row).items.length > 0;
+    return canCreateInvoices() && pharmacyPrescriptionItems(row).length > 0;
   }
 
   async function loadPrescriptionWorkspace() {
@@ -7126,7 +7356,7 @@
       return;
     }
     const { record, version } = getPrescriptionDocument(row);
-    if (asPdf) openPrescriptionDocument(patient, record, version, true);
+    if (asPdf) openPrescriptionDocument(patient, record, version, { download: true });
     else openPrescriptionDocument(patient, record, version);
   }
 
@@ -7637,7 +7867,7 @@
       document.querySelector(`[data-rx-results="${section}"]`).replaceChildren();
       const sectionName = { injections: 'INJECTION', nebulizations: 'NEBULIZATION', tablets: 'TABLET' }[section];
       const medications = (version?.medications || []).filter((item) => item.section === sectionName);
-      medications.forEach((item) => addPrescriptionMedicationRow(section, item));
+      medications.forEach((item) => addPrescriptionMedicationRow(section, item, false, false));
     });
     document.getElementById('ivFluidRows').replaceChildren();
     (version?.ivFluids || []).forEach((item) => addPrescriptionFluidRow(item));
@@ -7771,7 +8001,7 @@
     row.querySelector('[data-rx-frequency-evening]').classList.toggle('hidden', row.querySelector('[name="frequencyFormat"]').value !== '4');
   }
 
-  function addPrescriptionMedicationRow(section, medication = null, custom = false) {
+  function addLegacyPrescriptionMedicationRow(section, medication = null, custom = false) {
     const container = document.querySelector(`[data-rx-rows="${section}"]`);
     const availableMedicine = medication?.medicineId
       ? data.medicines.find((item) => item.id === medication.medicineId)
@@ -7882,6 +8112,146 @@
     }
   }
 
+  function setPrescriptionMedicationRowEditing(row, editing) {
+    row.dataset.editing = String(editing);
+    row.querySelectorAll('input:not([type="hidden"]), select, textarea').forEach((field) => {
+      field.disabled = !editing;
+    });
+    const editButton = row.querySelector('[data-rx-edit-row]');
+    editButton.textContent = editing ? 'Done' : 'Edit';
+    editButton.setAttribute('aria-pressed', String(editing));
+  }
+
+  function updatePrescriptionMedicationSerials(section) {
+    const rows = [...document.querySelectorAll(`[data-rx-rows="${section}"] .rx-medication-row`)];
+    rows.forEach((row, index) => {
+      row.querySelector('[data-rx-serial]').textContent = String(index + 1);
+      row.querySelector('[data-rx-move-up]').disabled = index === 0;
+      row.querySelector('[data-rx-move-down]').disabled = index === rows.length - 1;
+    });
+  }
+
+  function addPrescriptionMedicationRow(section, medication = null, custom = false, editing = true) {
+    if (section === 'nebulizations') {
+      return addLegacyPrescriptionMedicationRow(section, medication, custom);
+    }
+
+    const container = document.querySelector(`[data-rx-rows="${section}"]`);
+    const availableMedicine = medication?.medicineId
+      ? data.medicines.find((item) => item.id === medication.medicineId)
+      : null;
+    const medicineId = availableMedicine?.id || '';
+    const isCustom = custom || !medicineId;
+    const name = medication?.name || medication?.medicineName || availableMedicine?.name || '';
+    const genericName = medication?.genericName || availableMedicine?.name || '';
+    const brand = medication?.brand || availableMedicine?.brand || '';
+    const manufacturer = medication?.manufacturer || availableMedicine?.manufacturer || '';
+    const strength = medication?.strength || availableMedicine?.productSize || '';
+    const row = document.createElement('tr');
+    row.className = 'rx-medication-row';
+    row.dataset.rxSection = section;
+    const medicineSuggestionId = `rx-medicine-suggestions-${++prescriptionMedicationRowSequence}`;
+    const existingFrequencyParts = String(medication?.frequency || '').trim().split(/\s*-\s*/);
+    const existingDoseChoices = new Set(tabletDoseChoices);
+    const hasSlotFrequency = (existingFrequencyParts.length === 3 || existingFrequencyParts.length === 4)
+      && existingFrequencyParts.every((value) => existingDoseChoices.has(value));
+    const frequencyMode = hasSlotFrequency || !medication?.frequency ? 'slots' : 'custom';
+    const frequencyFormat = existingFrequencyParts.length === 4 ? '4' : '3';
+    const frequencySlots = hasSlotFrequency
+      ? existingFrequencyParts
+      : [medication?.morning ? '1' : '0', medication?.afternoon ? '1' : '0', medication?.evening ? '1' : '0', medication?.night ? '1' : '0'];
+    const selectedDuration = tabletDurationChoices.includes(Number(medication?.durationDays))
+      ? String(medication.durationDays)
+      : medication?.durationDays ? 'custom' : '';
+    const selectedStartFrom = tabletStartFromChoices.find((value) => value.toLowerCase() === String(medication?.startFrom || '').toLowerCase())
+      || (medication?.startFrom ? 'custom' : '');
+    const medicineFormOptions = [
+      ['', 'Select type'],
+      ['TABLET', 'Tablet'],
+      ['CAPSULE', 'Capsule'],
+      ['SYRUP', 'Syrup'],
+      ['DROPS', 'Drops'],
+      ['CREAM', 'Cream'],
+      ['OINTMENT', 'Ointment'],
+      ['OTHER', 'Other'],
+    ];
+    const medicineForm = medication?.medicineForm || '';
+    const routeOptions = section === 'injections'
+      ? ['IM', 'IV', 'SC', 'ID', 'Other']
+      : tabletRouteChoices;
+    if (medication?.route && !routeOptions.includes(medication.route)) routeOptions.unshift(medication.route);
+    const storedInjectionDose = String(medication?.dosage || '').trim();
+    const injectionDoseMatch = /^(\d+(?:\.\d+)?)(?:\s*(.*))?$/.exec(storedInjectionDose);
+    const autocomplete = `<span class="rx-autocomplete-wrap">
+      <input name="name" required minlength="2" maxlength="160" autocomplete="off" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="${medicineSuggestionId}" placeholder="Search or enter a name" value="${escapeHtml(name)}" ${isCustom ? '' : 'readonly'} />
+      <button type="button" class="rx-autocomplete-toggle" data-rx-autocomplete-toggle aria-label="Show medicine suggestions" aria-expanded="false">▾</button>
+      <span class="rx-medicine-autocomplete hidden" id="${medicineSuggestionId}" role="listbox"></span>
+    </span>`;
+    const medicineActions = `<div class="rx-row-actions">
+      <button type="button" data-rx-edit-row aria-pressed="${editing}">${editing ? 'Done' : 'Edit'}</button>
+      <button type="button" data-rx-duplicate-row>Duplicate</button>
+      <button type="button" data-rx-move-up aria-label="Move row up">↑</button>
+      <button type="button" data-rx-move-down aria-label="Move row down">↓</button>
+      <button type="button" data-rx-remove-row aria-label="Delete ${section === 'injections' ? 'injection' : 'medicine'}">Delete</button>
+    </div>`;
+    row.innerHTML = `<input type="hidden" name="medicineId" value="${escapeHtml(medicineId)}" />
+      <td data-rx-serial></td>
+      <td><label class="rx-medicine-name">${section === 'injections' ? 'Injection name' : 'Medicine name'}${autocomplete}</label></td>
+      ${section === 'injections' ? `
+        <td><label>Strength<input name="strength" maxlength="120" placeholder="Strength" value="${escapeHtml(strength)}" ${isCustom ? '' : 'readonly'} /></label></td>
+        <td><label>Prescribed dose<input name="dosage" type="number" min="0.001" max="10000" step="any" required value="${escapeHtml(injectionDoseMatch?.[1] || '')}" /></label></td>
+        <td><label>Dose unit<input name="doseUnit" list="rxInjectionDoseUnits" maxlength="24" required placeholder="Select or enter" value="${escapeHtml(medication?.doseUnit || injectionDoseMatch?.[2] || '')}" /></label></td>
+        <td><label>Route<select name="route" required><option value="">Select</option>${routeOptions.map((value) => `<option value="${escapeHtml(value)}" ${medication?.route === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}</select></label></td>
+        <td><label>Frequency<input name="frequency" maxlength="120" required placeholder="Enter frequency" value="${escapeHtml(medication?.frequency || '')}" /></label></td>
+        <td><label>Duration (days)<input name="durationDays" type="number" min="1" max="365" value="${escapeHtml(medication?.durationDays ?? '')}" /></label></td>
+        <td><label>Additional instructions<textarea name="instructions" maxlength="1000" rows="2">${escapeHtml(medication?.instructions || '')}</textarea></label></td>
+      ` : `
+        <td><label>Medicine type<select name="medicineForm" required>${medicineFormOptions.map(([value, label]) => `<option value="${value}" ${medicineForm === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></td>
+        <td><label>Strength<input name="strength" maxlength="120" placeholder="Strength" value="${escapeHtml(strength)}" ${isCustom ? '' : 'readonly'} /></label></td>
+        <td><label>Dosage<input name="dosage" maxlength="120" required placeholder="Enter prescribed dose" value="${escapeHtml(medication?.dosage || '')}" /></label></td>
+        ${['Morning', 'Afternoon', 'Night'].map((label, index) => {
+          const field = ['frequencyMorning', 'frequencyAfternoon', 'frequencyNight'][index];
+          const slotIndex = frequencyFormat === '4' && index === 2 ? 3 : index;
+          return `<td class="rx-frequency-cell"><label>${label}<select name="${field}" aria-label="${label} dosage">${tabletDoseChoices.map((choice) => `<option value="${choice}" ${frequencySlots[slotIndex] === choice ? 'selected' : ''}>${choice}</option>`).join('')}</select></label></td>`;
+        }).join('')}
+        <td><label>Duration (days)<select name="durationPreset" required><option value="">Choose</option>${tabletDurationChoices.map((days) => `<option value="${days}" ${selectedDuration === String(days) ? 'selected' : ''}>${days} days</option>`).join('')}<option value="custom" ${selectedDuration === 'custom' ? 'selected' : ''}>Custom</option></select><input class="hidden" name="durationDays" type="number" min="1" max="365" placeholder="Days" aria-label="Custom duration in days" value="${escapeHtml(selectedDuration === 'custom' ? medication?.durationDays ?? '' : '')}" /></label></td>
+        <td><label>Food timing<select name="foodTiming" required><option value="">Select</option>${tabletFoodTimingChoices.map((choice) => `<option value="${escapeHtml(choice.value)}" ${medication?.foodTiming === choice.value ? 'selected' : ''}>${escapeHtml(choice.label)}</option>`).join('')}</select></label></td>
+        <td><label>Additional instructions<textarea name="instructions" maxlength="1000" rows="2" placeholder="Enter instructions">${escapeHtml(medication?.instructions || '')}</textarea></label></td>
+      `}
+      <td class="rx-row-controls-cell">
+        ${section === 'tablets' ? `
+          <details class="rx-frequency-extra"><summary>Schedule options</summary><div class="rx-frequency-extra-content">
+            <label>Frequency mode<select name="frequencyMode" required><option value="slots" ${frequencyMode === 'slots' ? 'selected' : ''}>Time slots</option><option value="custom" ${frequencyMode === 'custom' ? 'selected' : ''}>Custom frequency</option></select></label>
+            <div class="rx-frequency-slots" data-rx-frequency-slots>
+              <label>Schedule<select name="frequencyFormat"><option value="3" ${frequencyFormat === '3' ? 'selected' : ''}>M-A-N</option><option value="4" ${frequencyFormat === '4' ? 'selected' : ''}>M-A-E-N</option></select></label>
+              <div data-rx-frequency-evening class="${frequencyFormat === '4' ? '' : 'hidden'}"><label>Evening<select name="frequencyEvening">${tabletDoseChoices.map((choice) => `<option value="${choice}" ${frequencySlots[2] === choice ? 'selected' : ''}>${choice}</option>`).join('')}</select></label></div>
+            </div>
+            <input class="${frequencyMode === 'custom' ? '' : 'hidden'}" name="frequencyCustom" type="text" list="rxCustomFrequencyOptions" maxlength="120" placeholder="Custom frequency" value="${escapeHtml(frequencyMode === 'custom' ? medication?.frequency || '' : '')}" />
+            <output data-rx-frequency-preview aria-live="polite"></output>
+          </div></details>
+          <details class="rx-row-extra"><summary>More details</summary><div class="rx-row-extra-content">
+            <label>Generic name<input name="genericName" maxlength="160" value="${escapeHtml(genericName)}" ${isCustom ? '' : 'readonly'} /></label>
+            <label>Brand<input name="brand" maxlength="120" value="${escapeHtml(brand)}" ${isCustom ? '' : 'readonly'} /></label>
+            <label>Company<input name="manufacturer" maxlength="160" value="${escapeHtml(manufacturer)}" ${isCustom ? '' : 'readonly'} /></label>
+            <label>Route<select name="route"><option value="">Select route</option>${routeOptions.map((value) => `<option value="${escapeHtml(value)}" ${medication?.route === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}</select></label>
+            <label>Start from<select name="startFromPreset"><option value="">Choose</option>${tabletStartFromChoices.map((value) => `<option value="${escapeHtml(value)}" ${selectedStartFrom === value ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}<option value="custom" ${selectedStartFrom === 'custom' ? 'selected' : ''}>Custom</option></select><input class="hidden" name="startFrom" type="text" maxlength="80" placeholder="Enter start date" value="${escapeHtml(selectedStartFrom === 'custom' ? medication?.startFrom || '' : '')}" /></label>
+            <label>Quantity<input name="quantity" type="number" min="1" max="10000" value="${escapeHtml(medication?.quantity ?? '')}" required /><small data-rx-quantity-help>Calculated from selected schedule and days.</small></label>
+          </div></details>
+        ` : ''}
+        ${medicineActions}
+      </td>`;
+    container.append(row);
+    if (section === 'tablets') {
+      updateTabletCustomFields(row);
+      updateTabletFrequency(row);
+      if (!medication?.quantity) updateTabletPrescriptionQuantity(row);
+      else row.querySelector('[data-rx-quantity-help]').textContent = 'Saved quantity; change the frequency or duration to recalculate.';
+    }
+    setPrescriptionMedicationRowEditing(row, editing);
+    updatePrescriptionMedicationSerials(section);
+    return row;
+  }
+
   function renderPrescriptionMedicineSuggestions(input, showAll = false) {
     const row = input.closest('.rx-medication-row');
     const list = row.querySelector('.rx-medicine-autocomplete');
@@ -7946,6 +8316,7 @@
         : field === 'strength'
           ? medicine.productSize
           : medicine[field];
+      if (!input) return;
       input.value = value || '';
       input.readOnly = true;
     });
@@ -8006,25 +8377,43 @@
 
   function searchPrescriptionMedicines(section) {
     const query = document.querySelector(`[data-rx-search="${section}"]`).value.trim().toLowerCase();
-    const matches = data.medicines.filter((medicine) => medicine.active !== false &&
+    const results = document.querySelector(`[data-rx-results="${section}"]`);
+    if (query.length < 2) {
+      results.innerHTML = '<span class="muted" role="status">Type at least two characters to search medicines.</span>';
+      return;
+    }
+    const matches = getPrescriptionMedicineCatalog().filter((medicine) =>
       [medicine.name, medicine.brand, medicine.manufacturer, medicine.category]
         .some((value) => String(value || '').toLowerCase().includes(query))
     ).slice(0, 30);
-    const results = document.querySelector(`[data-rx-results="${section}"]`);
-    results.innerHTML = matches.map((medicine) => `<button type="button" data-rx-add-medicine="${escapeHtml(medicine.id)}" data-rx-section="${section}">
+    results.innerHTML = matches.map((medicine) => `<button type="button" ${medicine.id
+      ? `data-rx-add-medicine="${escapeHtml(medicine.id)}"`
+      : `data-rx-add-catalog="${escapeHtml(encodeURIComponent(medicine.catalogKey))}"`} data-rx-section="${escapeHtml(section)}">
       <b>${escapeHtml(medicine.brand ? `${medicine.brand} · ${medicine.name}` : medicine.name)}</b>
-      <small>${escapeHtml(medicine.manufacturer || 'Company not recorded')} · Generic: ${escapeHtml(medicine.name)}</small>
-    </button>`).join('') || '<span class="muted">No matching active medicines in the clinic database.</span>';
+      <small>${escapeHtml([
+        medicine.manufacturer || '',
+        medicine.productSize || '',
+        medicine.id ? `Clinic stock · ${Number(medicine.quantity || 0)} available` : 'Global catalog · Not in inventory',
+      ].filter(Boolean).join(' · '))}</small>
+    </button>`).join('') || '<span class="muted" role="status">No matching active clinic or global medicines.</span>';
+  }
+
+  function clearPrescriptionMedicineSearch(section) {
+    const input = document.querySelector(`[data-rx-search="${section}"]`);
+    const results = document.querySelector(`[data-rx-results="${section}"]`);
+    input.value = '';
+    results.replaceChildren();
   }
 
   function getPrescriptionMedicationPayload(section) {
     return [...document.querySelectorAll(`[data-rx-rows="${section}"] .rx-medication-row`)].map((row) => {
       const value = (name) => row.querySelector(`[name="${name}"]`);
-      const medicineId = value('medicineId').value;
-      const dosage = value('dosage').value.trim();
+      const readValue = (name) => value(name)?.value.trim() || '';
+      const medicineId = readValue('medicineId');
+      const dosage = readValue('dosage');
       const frequency = section === 'tablets'
         ? getTabletFrequencyValue(row)
-        : value('frequency').value.trim();
+        : readValue('frequency');
       const durationDays = section === 'tablets'
         ? getTabletDurationValue(row)
         : value('durationDays')?.value;
@@ -8034,24 +8423,26 @@
         : value('startFrom')?.value.trim();
       const result = {
         ...(medicineId ? { medicineId } : {
-          name: value('name').value.trim(),
-          genericName: value('genericName').value.trim(),
-          brand: value('brand').value.trim(),
-          manufacturer: value('manufacturer').value.trim(),
+          name: readValue('name'),
+          ...(readValue('genericName') ? { genericName: readValue('genericName') } : {}),
+          ...(readValue('brand') ? { brand: readValue('brand') } : {}),
+          ...(readValue('manufacturer') ? { manufacturer: readValue('manufacturer') } : {}),
         }),
-        ...(value('strength').value.trim() ? { strength: value('strength').value.trim() } : {}),
+        ...(readValue('strength') ? { strength: readValue('strength') } : {}),
+        ...(value('medicineForm')?.value ? { medicineForm: value('medicineForm').value } : {}),
         dosage: section === 'nebulizations' ? `${dosage} ml` : dosage,
+        ...(value('doseUnit')?.value.trim() ? { doseUnit: value('doseUnit').value.trim() } : {}),
         frequency,
         ...(value('route')?.value ? { route: value('route').value } : {}),
         ...(value('combination')?.value.trim() ? { combination: value('combination').value.trim() } : {}),
         ...(tabletSlots ? {
           ...tabletSlots,
-          ...(value('foodTiming').value ? { foodTiming: value('foodTiming').value } : {}),
+          ...(value('foodTiming')?.value ? { foodTiming: value('foodTiming').value } : {}),
         } : {}),
         ...(durationDays ? { durationDays: Number.parseInt(durationDays, 10) || undefined } : {}),
         ...(startFrom ? { startFrom: startFrom.trim() } : {}),
         ...(value('quantity')?.value ? { quantity: Number(value('quantity').value) } : {}),
-        ...(value('instructions').value.trim() ? { instructions: value('instructions').value.trim() } : {}),
+        ...(readValue('instructions') ? { instructions: readValue('instructions') } : {}),
       };
       return result;
     });
@@ -8168,6 +8559,7 @@
       const name = row.querySelector('[name="diagnosisName"]')?.value.trim();
       const code = row.querySelector('[name="diagnosisIcd"]')?.value.trim();
       const status = row.querySelector('[data-clinical-menu="diagnosisStatus"]')?.textContent.trim();
+      if (!name && !code) return '';
       const details = [name || code, code && name ? code : '', status ? `[${status}]` : ''].filter(Boolean);
       return details.join(' — ');
     }).filter(Boolean).join('\n');
@@ -8252,12 +8644,665 @@
     return ['english', 'tamil', 'both'].includes(language) ? language : 'both';
   }
 
-  function openPrescriptionDocument(patient, record, version, autoPrint = false) {
+  let html2pdfLoadPromise = null;
+  function loadHtml2Pdf() {
+    if (typeof window.html2pdf === 'function') return Promise.resolve(window.html2pdf);
+    if (!html2pdfLoadPromise) {
+      html2pdfLoadPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = new URL('assets/html2pdf.bundle.min.js', window.location.href).href;
+        script.onload = () => {
+          if (typeof window.html2pdf === 'function') resolve(window.html2pdf);
+          else reject(new Error('The PDF generator did not load correctly.'));
+        };
+        script.onerror = () => reject(new Error('Unable to load the PDF generator. Check your connection and retry.'));
+        document.head.appendChild(script);
+      }).catch((error) => {
+        html2pdfLoadPromise = null;
+        throw error;
+      });
+    }
+    return html2pdfLoadPromise;
+  }
+
+  const PRESCRIPTION_PRINT_LAYOUT_KEY = 'cskClinicPrescriptionPrintCalibration';
+  const PRESCRIPTION_PRINT_PROFILES_KEY = 'cskClinicPrescriptionPrintProfiles';
+  const PRESCRIPTION_ACTIVE_PROFILE_KEY = 'cskClinicPrescriptionActivePrintProfile';
+  const PRESCRIPTION_PRINT_CALIBRATION_VERSION = 3;
+  const PRESCRIPTION_SHEET_WIDTH_MM = 215;
+  const PRESCRIPTION_SHEET_HEIGHT_MM = 275;
+  const PRESCRIPTION_FIELD_Y_MIGRATIONS = {
+    2: {
+      visitDateDay: -12,
+      visitDateMonth: -12,
+      visitDateYear: -12,
+      patientName: -11,
+      patientAge: -10,
+      patientGender: -10,
+      followUpDateDay: -10,
+      followUpDateMonth: -10,
+      followUpDateYear: -10,
+    },
+    3: {
+      vitalSystolic: -10,
+      vitalDiastolic: -10,
+      vitalPulse: -10,
+      vitalTemperature: -10,
+      vitalSpo2: -10,
+      vitalCbg: -10,
+      vitalHeight: -10,
+      vitalWeight: -10,
+      vitalBmi: -10,
+      knownCase1: -3,
+      knownCase2: -3,
+      knownCase3: -3,
+      investigation1: -3,
+      investigation2: -3,
+      referralDetails: -3.5,
+    },
+  };
+  const createPrescriptionFieldLayout = (xMm, underlineYmm, maxWidthMm, options = {}) => ({
+    xMm,
+    underlineYmm,
+    baselineGapMm: 0.75,
+    fontPt: 12,
+    fontWeight: 500,
+    maxWidthMm,
+    maxLines: 1,
+    textAlign: 'left',
+    adjustXmm: 0,
+    adjustYmm: 0,
+    ...options,
+  });
+  const DEFAULT_PRESCRIPTION_FIELD_LAYOUT = {
+    visitDateDay: createPrescriptionFieldLayout(24, 77, 9, { textAlign: 'center', adjustYmm: -12 }),
+    visitDateMonth: createPrescriptionFieldLayout(37, 77, 9, { textAlign: 'center', adjustYmm: -12 }),
+    visitDateYear: createPrescriptionFieldLayout(50, 77, 18, { textAlign: 'center', adjustYmm: -12 }),
+    followUpDateDay: createPrescriptionFieldLayout(155, 77, 9, { textAlign: 'center', adjustYmm: -10 }),
+    followUpDateMonth: createPrescriptionFieldLayout(168, 77, 9, { textAlign: 'center', adjustYmm: -10 }),
+    followUpDateYear: createPrescriptionFieldLayout(181, 77, 18, { textAlign: 'center', adjustYmm: -10 }),
+    patientName: createPrescriptionFieldLayout(25, 91, 48, { fontPt: 14, fontWeight: 700, maxLines: 2, adjustYmm: -11 }),
+    patientAge: createPrescriptionFieldLayout(30, 102, 14, { adjustYmm: -10 }),
+    patientGender: createPrescriptionFieldLayout(52, 102, 22, { adjustYmm: -10 }),
+    vitalSystolic: createPrescriptionFieldLayout(36, 120, 12, { textAlign: 'center', adjustYmm: -10 }),
+    vitalDiastolic: createPrescriptionFieldLayout(50, 120, 12, { textAlign: 'center', adjustYmm: -10 }),
+    vitalPulse: createPrescriptionFieldLayout(36, 129, 25, { adjustYmm: -10 }),
+    vitalTemperature: createPrescriptionFieldLayout(36, 138, 18, { adjustYmm: -10 }),
+    vitalSpo2: createPrescriptionFieldLayout(36, 147, 18, { adjustYmm: -10 }),
+    vitalCbg: createPrescriptionFieldLayout(36, 157, 22, { adjustYmm: -10 }),
+    vitalHeight: createPrescriptionFieldLayout(36, 166, 22, { adjustYmm: -10 }),
+    vitalWeight: createPrescriptionFieldLayout(36, 175, 22, { adjustYmm: -10 }),
+    vitalBmi: createPrescriptionFieldLayout(36, 184, 22, { adjustYmm: -10 }),
+    knownCase1: createPrescriptionFieldLayout(9, 196, 66, { fontPt: 11, adjustYmm: -3 }),
+    knownCase2: createPrescriptionFieldLayout(9, 202, 66, { fontPt: 11, adjustYmm: -3 }),
+    knownCase3: createPrescriptionFieldLayout(9, 207, 66, { fontPt: 11, adjustYmm: -3 }),
+    investigation1: createPrescriptionFieldLayout(9, 222, 66, { fontPt: 11, adjustYmm: -3 }),
+    investigation2: createPrescriptionFieldLayout(9, 228, 66, { fontPt: 11, adjustYmm: -3 }),
+    referralDetails: createPrescriptionFieldLayout(10, 249, 66, { fontPt: 11, maxLines: 1, adjustYmm: -3.5 }),
+  };
+  const DEFAULT_PRESCRIPTION_PRINT_LAYOUT = {
+    calibrationVersion: PRESCRIPTION_PRINT_CALIBRATION_VERSION,
+    rxXmm: 83,
+    rxYmm: 101,
+    rxWidthMm: 119,
+    rxHeightMm: 116,
+    diagnosisXmm: 94,
+    diagnosisYmm: 83.5,
+    diagnosisFontPt: 13,
+    medicineFontPt: 11,
+    injectionFontPt: 11,
+    tableHeaderFontPt: 11,
+    sectionTitleFontPt: 12,
+    rowGapMm: 1,
+    tableGapMm: 2,
+    globalOffsetXmm: 0,
+    globalOffsetYmm: 0,
+    horizontalScalePercent: 100,
+    verticalScalePercent: 100,
+    inkColor: '#000000',
+    fields: DEFAULT_PRESCRIPTION_FIELD_LAYOUT,
+    medicineColumns: [8, 34, 13, 20, 10, 15],
+    injectionColumns: [8, 32, 16, 13, 21, 10],
+  };
+
+  function validatePrescriptionPrintLayout(value) {
+    const storedCalibrationVersion = Number.isInteger(value?.calibrationVersion) ? value.calibrationVersion : 0;
+    const pendingFieldYCorrections = Object.entries(PRESCRIPTION_FIELD_Y_MIGRATIONS)
+      .filter(([version]) => storedCalibrationVersion < Number(version))
+      .map(([, corrections]) => corrections);
+    const savedFields = value?.fields && typeof value.fields === 'object' && !Array.isArray(value.fields)
+      ? value.fields
+      : {};
+    const savedMedicineColumns = value?.medicineColumns;
+    const savedInjectionColumns = value?.injectionColumns;
+    const matchesLegacyColumns = (actual, legacy) => Array.isArray(actual)
+      && actual.length === legacy.length
+      && actual.every((width, index) => width === legacy[index]);
+    const savedRxYmm = Number.isFinite(value?.rxYmm) ? value.rxYmm : null;
+    const migratedRxYmm = storedCalibrationVersion < 2 && savedRxYmm !== null
+      ? savedRxYmm === 119.7
+        ? DEFAULT_PRESCRIPTION_PRINT_LAYOUT.rxYmm
+        : savedRxYmm - 10
+      : value?.rxYmm;
+    const migratedDiagnosisYmm = Number.isFinite(value?.diagnosisYmm) && storedCalibrationVersion < 3
+      ? value.diagnosisYmm === 94.5
+        ? DEFAULT_PRESCRIPTION_PRINT_LAYOUT.diagnosisYmm
+        : value.diagnosisYmm - 2
+      : value?.diagnosisYmm;
+    const migratedValues = {
+      ...value,
+      calibrationVersion: PRESCRIPTION_PRINT_CALIBRATION_VERSION,
+    };
+    if (value?.rxXmm === 82) migratedValues.rxXmm = DEFAULT_PRESCRIPTION_PRINT_LAYOUT.rxXmm;
+    if (migratedRxYmm !== undefined) migratedValues.rxYmm = migratedRxYmm;
+    if (value?.rxWidthMm === 116) migratedValues.rxWidthMm = DEFAULT_PRESCRIPTION_PRINT_LAYOUT.rxWidthMm;
+    if (value?.diagnosisXmm === 87) migratedValues.diagnosisXmm = DEFAULT_PRESCRIPTION_PRINT_LAYOUT.diagnosisXmm;
+    if (migratedDiagnosisYmm !== undefined) migratedValues.diagnosisYmm = migratedDiagnosisYmm;
+    if (value?.rowGapMm === 0.6) migratedValues.rowGapMm = DEFAULT_PRESCRIPTION_PRINT_LAYOUT.rowGapMm;
+    const layout = {
+      ...DEFAULT_PRESCRIPTION_PRINT_LAYOUT,
+      ...migratedValues,
+      fields: Object.fromEntries(Object.entries(DEFAULT_PRESCRIPTION_FIELD_LAYOUT).map(([name, defaults]) => {
+        const saved = savedFields[name];
+        const field = {
+          ...defaults,
+          ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}),
+        };
+        if (saved && typeof saved === 'object') {
+          pendingFieldYCorrections.forEach((corrections) => {
+            if (!corrections[name]) return;
+            field.adjustYmm = (Number.isFinite(field.adjustYmm) ? field.adjustYmm : 0) + corrections[name];
+          });
+        }
+        return [name, field];
+      })),
+      medicineColumns: matchesLegacyColumns(savedMedicineColumns, [7, 35, 13, 22, 10, 13])
+        || matchesLegacyColumns(savedMedicineColumns, [7.56, 34.45, 11.76, 21.01, 10.08, 15.14])
+        ? [...DEFAULT_PRESCRIPTION_PRINT_LAYOUT.medicineColumns]
+        : savedMedicineColumns || DEFAULT_PRESCRIPTION_PRINT_LAYOUT.medicineColumns,
+      injectionColumns: matchesLegacyColumns(savedInjectionColumns, [7, 33, 14, 12, 24, 10])
+        || matchesLegacyColumns(savedInjectionColumns, [7.56, 32.77, 14.29, 10.92, 24.37, 10.09])
+        ? [...DEFAULT_PRESCRIPTION_PRINT_LAYOUT.injectionColumns]
+        : savedInjectionColumns || DEFAULT_PRESCRIPTION_PRINT_LAYOUT.injectionColumns,
+    };
+    const numericRanges = {
+      rxXmm: [0, 150],
+      rxYmm: [40, 190],
+      rxWidthMm: [60, 130],
+      rxHeightMm: [40, 160],
+      diagnosisXmm: [0, 102],
+      diagnosisYmm: [60, 120],
+      diagnosisFontPt: [8, 18],
+      medicineFontPt: [8, 14],
+      injectionFontPt: [8, 14],
+      tableHeaderFontPt: [8, 12],
+      sectionTitleFontPt: [8, 14],
+      rowGapMm: [0, 5],
+      tableGapMm: [0, 10],
+      globalOffsetXmm: [-20, 20],
+      globalOffsetYmm: [-20, 20],
+      horizontalScalePercent: [85, 115],
+      verticalScalePercent: [85, 115],
+    };
+    for (const [name, [minimum, maximum]] of Object.entries(numericRanges)) {
+      if (!Number.isFinite(layout[name]) || layout[name] < minimum || layout[name] > maximum) {
+        throw new Error(`Prescription print setting "${name}" must be between ${minimum} and ${maximum}.`);
+      }
+    }
+    if (!['#000000', '#102744'].includes(layout.inkColor)) {
+      throw new Error('Prescription print ink must be black or dark navy.');
+    }
+    for (const [name, field] of Object.entries(layout.fields)) {
+      const fieldRanges = {
+        xMm: [0, PRESCRIPTION_SHEET_WIDTH_MM],
+        underlineYmm: [0, PRESCRIPTION_SHEET_HEIGHT_MM],
+        baselineGapMm: [0, 5],
+        fontPt: [8, 18],
+        fontWeight: [400, 700],
+        maxWidthMm: [1, PRESCRIPTION_SHEET_WIDTH_MM],
+        maxLines: [1, 3],
+        adjustXmm: [-20, 20],
+        adjustYmm: [-20, 20],
+      };
+      for (const [setting, [minimum, maximum]] of Object.entries(fieldRanges)) {
+        if (!Number.isFinite(field[setting]) || field[setting] < minimum || field[setting] > maximum) {
+          throw new Error(`Prescription field "${name}" setting "${setting}" is invalid.`);
+        }
+      }
+      if (!Number.isInteger(field.maxLines) || !['left', 'center', 'right'].includes(field.textAlign)) {
+        throw new Error(`Prescription field "${name}" has invalid line or alignment settings.`);
+      }
+      const fieldX = (field.xMm + field.adjustXmm) * (layout.horizontalScalePercent / 100) + layout.globalOffsetXmm;
+      const fieldUnderlineY = (field.underlineYmm + field.adjustYmm) * (layout.verticalScalePercent / 100) + layout.globalOffsetYmm;
+      if (fieldX < 0 || fieldX + field.maxWidthMm * (layout.horizontalScalePercent / 100) > PRESCRIPTION_SHEET_WIDTH_MM
+        || fieldUnderlineY < 0 || fieldUnderlineY > PRESCRIPTION_SHEET_HEIGHT_MM) {
+        throw new Error(`Prescription field "${name}" would print outside the 215 x 275 mm sheet.`);
+      }
+    }
+    const mappedRxX = layout.rxXmm * (layout.horizontalScalePercent / 100) + layout.globalOffsetXmm;
+    const mappedRxY = layout.rxYmm * (layout.verticalScalePercent / 100) + layout.globalOffsetYmm;
+    const mappedRxWidth = layout.rxWidthMm * (layout.horizontalScalePercent / 100);
+    const mappedRxHeight = layout.rxHeightMm * (layout.verticalScalePercent / 100);
+    if (mappedRxX < 0 || mappedRxY < 0
+      || mappedRxX + mappedRxWidth > PRESCRIPTION_SHEET_WIDTH_MM - 5
+      || mappedRxY + mappedRxHeight > PRESCRIPTION_SHEET_HEIGHT_MM - 5) {
+      throw new Error('Prescription table position and size must fit inside the 215 x 275 mm sheet.');
+    }
+    const mappedDiagnosisX = layout.diagnosisXmm * (layout.horizontalScalePercent / 100) + layout.globalOffsetXmm;
+    const mappedDiagnosisY = layout.diagnosisYmm * (layout.verticalScalePercent / 100) + layout.globalOffsetYmm;
+    if (mappedDiagnosisX < 0 || mappedDiagnosisY < 0 || mappedDiagnosisX > PRESCRIPTION_SHEET_WIDTH_MM - 5
+      || mappedDiagnosisY >= mappedRxY) {
+      throw new Error('Diagnosis position must stay above the prescription tables and inside the sheet.');
+    }
+    [
+      ['medicineColumns', 6],
+      ['injectionColumns', 6],
+    ].forEach(([name, count]) => {
+      const columns = layout[name];
+      if (!Array.isArray(columns) || columns.length !== count
+        || columns.some((width) => !Number.isFinite(width) || width <= 0 || width > 100)
+        || Math.abs(columns.reduce((sum, width) => sum + width, 0) - 100) > 0.1) {
+        throw new Error(`Prescription ${name === 'medicineColumns' ? 'medicine' : 'injection'} column widths must be positive percentages that total 100.`);
+      }
+    });
+    return layout;
+  }
+
+  function cloneDefaultPrescriptionPrintLayout() {
+    return {
+      ...DEFAULT_PRESCRIPTION_PRINT_LAYOUT,
+      calibrationVersion: PRESCRIPTION_PRINT_CALIBRATION_VERSION,
+      fields: Object.fromEntries(Object.entries(DEFAULT_PRESCRIPTION_FIELD_LAYOUT).map(([name, field]) => [
+        name,
+        { ...field },
+      ])),
+      medicineColumns: [...DEFAULT_PRESCRIPTION_PRINT_LAYOUT.medicineColumns],
+      injectionColumns: [...DEFAULT_PRESCRIPTION_PRINT_LAYOUT.injectionColumns],
+    };
+  }
+
+  function readPrescriptionPrintProfiles() {
+    try {
+      const profiles = JSON.parse(localStorage.getItem(PRESCRIPTION_PRINT_PROFILES_KEY) || '{}');
+      return profiles && typeof profiles === 'object' && !Array.isArray(profiles) ? profiles : {};
+    } catch (error) {
+      console.warn('Unable to read prescription printer profiles.', error);
+      return {};
+    }
+  }
+
+  function readPrescriptionPrintLayout() {
+    try {
+      const profileName = localStorage.getItem(PRESCRIPTION_ACTIVE_PROFILE_KEY);
+      const profiles = profileName ? readPrescriptionPrintProfiles() : null;
+      const storedProfile = profileName ? profiles[profileName] : null;
+      const stored = storedProfile || JSON.parse(localStorage.getItem(PRESCRIPTION_PRINT_LAYOUT_KEY) || 'null');
+      if (!stored) return cloneDefaultPrescriptionPrintLayout();
+      const layout = validatePrescriptionPrintLayout(stored);
+      if (!Number.isInteger(stored.calibrationVersion)
+        || stored.calibrationVersion < PRESCRIPTION_PRINT_CALIBRATION_VERSION) {
+        try {
+          localStorage.setItem(PRESCRIPTION_PRINT_LAYOUT_KEY, JSON.stringify(layout));
+          if (storedProfile && profiles) {
+            profiles[profileName] = layout;
+            localStorage.setItem(PRESCRIPTION_PRINT_PROFILES_KEY, JSON.stringify(profiles));
+          }
+        } catch (error) {
+          console.warn('Unable to persist the upgraded prescription print calibration.', error);
+        }
+      }
+      return layout;
+    } catch (error) {
+      console.warn('Unable to read prescription print calibration; default measurements will be used.', error);
+      return cloneDefaultPrescriptionPrintLayout();
+    }
+  }
+
+  function applyPrescriptionPrintLayout(root, input) {
+    const layout = validatePrescriptionPrintLayout(input);
+    const xScale = layout.horizontalScalePercent / 100;
+    const yScale = layout.verticalScalePercent / 100;
+    const mapX = (value) => value * xScale + layout.globalOffsetXmm;
+    const mapY = (value) => value * yScale + layout.globalOffsetYmm;
+    const fontMetricsContext = document.createElement('canvas').getContext('2d');
+    const pages = root.matches?.('.prescription-page')
+      ? [root]
+      : [...root.querySelectorAll('.prescription-page')];
+    pages.forEach((page) => {
+      const values = {
+        '--rx-x-mm': `${mapX(layout.rxXmm)}mm`,
+        '--rx-y-mm': `${mapY(layout.rxYmm)}mm`,
+        '--rx-width-mm': `${layout.rxWidthMm * xScale}mm`,
+        '--rx-height-mm': `${layout.rxHeightMm * yScale}mm`,
+        '--rx-diagnosis-x-mm': `${mapX(layout.diagnosisXmm)}mm`,
+        '--rx-diagnosis-y-mm': `${mapY(layout.diagnosisYmm)}mm`,
+        '--rx-diagnosis-font-pt': `${layout.diagnosisFontPt}pt`,
+        '--rx-med-font-pt': `${layout.medicineFontPt}pt`,
+        '--rx-inj-font-pt': `${layout.injectionFontPt}pt`,
+        '--rx-header-font-pt': `${layout.tableHeaderFontPt}pt`,
+        '--rx-title-font-pt': `${layout.sectionTitleFontPt}pt`,
+        '--rx-row-gap-mm': `${layout.rowGapMm}mm`,
+        '--rx-table-gap-mm': `${layout.tableGapMm}mm`,
+        '--rx-ink-color': layout.inkColor,
+      };
+      Object.entries(values).forEach(([name, value]) => page.style.setProperty(name, value));
+      page.style.setProperty('--rx-diagnosis-width-mm', `${Math.max(20, PRESCRIPTION_SHEET_WIDTH_MM - mapX(layout.diagnosisXmm) - 5)}mm`);
+      layout.medicineColumns.forEach((width, index) => {
+        page.style.setProperty(`--rx-med-col-${index + 1}`, `${width}%`);
+      });
+      layout.injectionColumns.forEach((width, index) => {
+        page.style.setProperty(`--rx-inj-col-${index + 1}`, `${width}%`);
+      });
+      page.querySelectorAll('.data-field[data-layout-field]').forEach((element) => {
+        const field = layout.fields[element.dataset.layoutField];
+        if (!field) return;
+        const fontHeightMm = field.fontPt * 25.4 / 72;
+        const lineHeightMm = fontHeightMm * 1.15;
+        const heightMm = lineHeightMm * field.maxLines;
+        const underlineYmm = mapY(field.underlineYmm + field.adjustYmm);
+        const fontHeightPx = field.fontPt * 96 / 72;
+        element.style.left = `${mapX(field.xMm + field.adjustXmm)}mm`;
+        element.style.width = `${field.maxWidthMm * xScale}mm`;
+        element.style.height = `${heightMm}mm`;
+        element.style.fontSize = `${field.fontPt}pt`;
+        element.style.fontWeight = String(field.fontWeight);
+        element.style.textAlign = field.textAlign;
+        element.style.top = `${underlineYmm - field.baselineGapMm * yScale - heightMm}mm`;
+        const content = element.querySelector('.data-field-content');
+        const textNode = content?.firstChild;
+        let lastLineText = content?.textContent || element.textContent || '';
+        if (textNode?.nodeType === 3 && lastLineText) {
+          const range = element.ownerDocument.createRange();
+          let lastLineTop = Number.NEGATIVE_INFINITY;
+          let renderedLine = '';
+          let offset = 0;
+          for (const character of Array.from(lastLineText)) {
+            range.setStart(textNode, offset);
+            range.setEnd(textNode, offset + character.length);
+            const rect = range.getBoundingClientRect();
+            if (rect.height > 0) {
+              if (rect.top > lastLineTop + 0.5) {
+                lastLineTop = rect.top;
+                renderedLine = character;
+              } else if (Math.abs(rect.top - lastLineTop) <= 0.5) {
+                renderedLine += character;
+              }
+            }
+            offset += character.length;
+          }
+          if (renderedLine) lastLineText = renderedLine;
+        }
+        if (fontMetricsContext) {
+          fontMetricsContext.font = `${field.fontWeight} ${fontHeightPx}px Arial, "Noto Sans Tamil", "Nirmala UI", sans-serif`;
+        }
+        const metrics = fontMetricsContext?.measureText(lastLineText);
+        const fontAscentPx = metrics?.fontBoundingBoxAscent
+          ?? metrics?.actualBoundingBoxAscent
+          ?? fontHeightPx * 0.8;
+        const visibleDescentPx = metrics?.actualBoundingBoxDescent ?? fontHeightPx * 0.2;
+        const lineHeightPx = fontHeightPx * 1.15;
+        const baselineOffsetPx = Math.max(0, lineHeightPx - fontHeightPx) / 2 + fontAscentPx;
+        const inkBottomFromLineBoxBottomMm = (baselineOffsetPx + visibleDescentPx - lineHeightPx) * 25.4 / 96;
+        element.style.top = `${underlineYmm - field.baselineGapMm * yScale - heightMm - inkBottomFromLineBoxBottomMm}mm`;
+      });
+      page.querySelectorAll('.diagnosis-field').forEach((element) => {
+        element.style.left = `${mapX(layout.diagnosisXmm)}mm`;
+        element.style.top = `${mapY(layout.diagnosisYmm)}mm`;
+        element.style.fontSize = `${layout.diagnosisFontPt}pt`;
+        element.style.fontWeight = '700';
+      });
+    });
+    return layout;
+  }
+
+  function paginatePrescriptionPrintDocument(root, layout) {
+    const firstPage = root.querySelector('.prescription-page');
+    const originalFlow = firstPage?.querySelector('.rx-flow');
+    if (!firstPage || !originalFlow) throw new Error('Prescription print layout could not be measured.');
+    const overflowField = [...firstPage.querySelectorAll('.data-field')].find((field) => {
+      const content = field.querySelector('.data-field-content');
+      return content && (content.scrollWidth > field.clientWidth + 1 || content.scrollHeight > field.clientHeight + 1);
+    });
+    if (overflowField) return { pageCount: 1, overflow: true, fatal: true, field: overflowField.dataset.layoutField };
+    const diagnosis = firstPage.querySelector('.diagnosis-field');
+    if (diagnosis && diagnosis.getBoundingClientRect().bottom > originalFlow.getBoundingClientRect().top + 1) {
+      return { pageCount: 1, overflow: true, fatal: true };
+    }
+    const host = firstPage.parentElement;
+    [...host.querySelectorAll('.prescription-page.continuation-page')].forEach((page) => page.remove());
+    const sections = [...originalFlow.children].filter((section) => section.matches('.rx-print-section'));
+    const definitions = sections.map((section) => {
+      const table = section.querySelector('table');
+      const title = section.querySelector('.rx-print-section-title');
+      return {
+        source: section,
+        title: title?.cloneNode(true) || null,
+        tableColumns: table?.querySelector('colgroup')?.cloneNode(true) || null,
+        tableHead: table?.querySelector('thead')?.cloneNode(true) || null,
+        table: table?.cloneNode(false) || null,
+        groups: table
+          ? [...table.tBodies[0].children].filter((item) => item.matches('[data-rx-print-group]'))
+          : [...section.children].filter((item) => item.matches('[data-rx-print-group]')),
+      };
+    }).filter((definition) => definition.groups.length);
+    const plainSectionDefinitions = [...originalFlow.querySelectorAll('.rx-print-plain-section')].map((section) => ({
+      source: section,
+      title: section.querySelector('.rx-print-section-title')?.cloneNode(true) || null,
+      tableHead: null,
+      table: null,
+      groups: [...section.children].filter((item) => item.matches('[data-rx-print-group]')),
+    })).filter((definition) => definition.groups.length);
+    const allDefinitions = [...definitions, ...plainSectionDefinitions];
+    originalFlow.replaceChildren();
+
+    let currentPage = firstPage;
+    let currentFlow = originalFlow;
+    let continuationNumber = 1;
+    const sectionForPage = (definition) => {
+      const section = root.createElement
+        ? root.createElement('section')
+        : root.ownerDocument.createElement('section');
+      section.className = 'rx-print-section';
+      section.dataset.printSection = String(allDefinitions.indexOf(definition));
+      if (definition.title) section.append(definition.title.cloneNode(true));
+      if (definition.table) {
+        const table = definition.table.cloneNode(false);
+        if (definition.tableColumns) table.append(definition.tableColumns.cloneNode(true));
+        if (definition.tableHead) table.append(definition.tableHead.cloneNode(true));
+        table.append(root.createElement ? root.createElement('tbody') : root.ownerDocument.createElement('tbody'));
+        section.append(table);
+      }
+      currentFlow.append(section);
+      return section;
+    };
+    const groupsOnPage = () => currentFlow.querySelector('[data-rx-print-group]') !== null;
+    const createContinuationPage = () => {
+      continuationNumber += 1;
+      const page = firstPage.cloneNode(false);
+      page.classList.add('continuation-page');
+      page.setAttribute('aria-label', `Prescription continuation page ${continuationNumber}`);
+      const template = firstPage.querySelector('.template-image')?.cloneNode(true);
+      if (template) page.append(template);
+      firstPage.querySelectorAll('.data-field, .diagnosis-field').forEach((field) => page.append(field.cloneNode(true)));
+      const continuation = page.ownerDocument.createElement('div');
+      continuation.className = 'rx-continuation-label';
+      continuation.textContent = `Continuation · Page ${continuationNumber}`;
+      page.append(continuation);
+      const flow = page.ownerDocument.createElement('div');
+      flow.className = 'rx-flow';
+      page.append(flow);
+      host.insertBefore(page, currentPage.nextSibling);
+      applyPrescriptionPrintLayout(page, layout);
+      currentPage = page;
+      currentFlow = flow;
+    };
+    let fatal = false;
+    for (const definition of allDefinitions) {
+      let destinationSection = null;
+      for (const sourceGroup of definition.groups) {
+        if (!destinationSection) destinationSection = sectionForPage(definition);
+        const destinationBody = destinationSection.querySelector('tbody') || destinationSection;
+        const group = sourceGroup.cloneNode(true);
+        destinationBody.append(group);
+        if (currentFlow.scrollHeight <= currentFlow.clientHeight + 1) continue;
+
+        group.remove();
+        if (!groupsOnPage()) {
+          destinationSection.remove();
+          fatal = true;
+          break;
+        }
+        if (!destinationSection.querySelector('[data-rx-print-group]')) destinationSection.remove();
+        createContinuationPage();
+        destinationSection = sectionForPage(definition);
+        if (destinationSection.querySelector('tbody')) {
+          destinationSection.querySelector('tbody').append(sourceGroup.cloneNode(true));
+        } else {
+          destinationSection.append(sourceGroup.cloneNode(true));
+        }
+        const latestGroup = destinationSection.querySelector('[data-rx-print-group]:last-child');
+        if (currentFlow.scrollHeight > currentFlow.clientHeight + 1) {
+          latestGroup?.remove();
+          destinationSection.remove();
+          fatal = true;
+          break;
+        }
+      }
+      if (fatal) break;
+    }
+    applyPrescriptionPrintLayout(root, layout);
+    const pages = [...root.querySelectorAll('.prescription-page')];
+    return {
+      pageCount: pages.length,
+      overflow: pages.length > 1 || fatal,
+      fatal,
+    };
+  }
+
+  function getPrescriptionPrintStyles() {
+    return `
+      @page{size:215mm 275mm;margin:0}
+      .prescription-preview,.prescription-preview *{box-sizing:border-box}
+      .prescription-preview{width:215mm;margin:0;padding:0;border:0}
+      .prescription-preview .prescription-page{position:relative;width:215mm;height:275mm;margin:10px auto;overflow:hidden;background:#fff;page-break-after:always;break-after:page}
+      .prescription-preview .print-sheet{box-sizing:border-box;padding:0;border:0;transform:none}
+      .prescription-preview .prescription-page:last-of-type{page-break-after:auto;break-after:auto}
+      .prescription-preview .template-image{position:absolute;inset:0;width:100%;height:100%;object-fit:fill}
+      .prescription-preview.preview-data-only .template-image{display:none}
+      .prescription-preview .data-field,.prescription-preview .diagnosis-field{position:absolute;display:block;margin:0;padding:0;border:0;background:transparent;overflow-wrap:anywhere;line-height:1.15;color:var(--rx-ink-color,#000);font-family:Arial,sans-serif}
+      .prescription-preview .data-field{display:flex;align-items:flex-end}
+      .prescription-preview .data-field{padding:0;border:0;background:transparent}
+      .prescription-preview .data-field-content{display:block;min-width:0;width:100%;margin:0;padding:0;line-height:inherit;overflow-wrap:anywhere}
+      .prescription-preview .diagnosis-field{width:var(--rx-diagnosis-width-mm,108mm);font-weight:700}
+      .prescription-preview .rx-flow{position:absolute;left:var(--rx-x-mm,83mm);top:var(--rx-y-mm,111mm);width:var(--rx-width-mm,119mm);height:var(--rx-height-mm,116mm);overflow:hidden;color:var(--rx-ink-color,#000);font-size:var(--rx-med-font-pt,10.5pt);line-height:1.15;overflow-wrap:anywhere}
+      .prescription-preview .rx-print-section{margin:0 0 var(--rx-table-gap-mm,2mm)}
+      .prescription-preview .rx-print-section-title{margin:0 0 1mm;color:var(--rx-ink-color,#000);font-size:var(--rx-title-font-pt,12pt);font-weight:700}
+      .prescription-preview .rx-print-table{width:100%;border:0.5pt solid var(--rx-ink-color,#000);border-collapse:collapse;table-layout:fixed;color:var(--rx-ink-color,#000);background:transparent;font:inherit}
+      .prescription-preview .medicine-table{font-size:var(--rx-med-font-pt,10.5pt)}
+      .prescription-preview .injection-table{font-size:var(--rx-inj-font-pt,10.5pt)}
+      .prescription-preview .rx-print-table th,.prescription-preview .rx-print-table td{padding:var(--rx-row-gap-mm,1mm) 1mm;border:0.5pt solid var(--rx-ink-color,#000);color:var(--rx-ink-color,#000);line-height:1.15;vertical-align:top;overflow-wrap:normal;word-break:normal;white-space:normal}
+      .prescription-preview .rx-print-table th{font-size:var(--rx-header-font-pt,10pt);font-weight:700;text-align:center}
+      .prescription-preview .rx-print-table td:first-child,.prescription-preview .rx-print-table td:nth-child(n+3){text-align:center}
+      .prescription-preview .rx-print-table td:nth-child(2){text-align:left}
+      .prescription-preview .rx-print-table th:first-child,.prescription-preview .rx-print-table th:nth-child(n+3),.prescription-preview .rx-print-table td:first-child{white-space:nowrap}
+      .prescription-preview .rx-print-table td:nth-child(2){overflow-wrap:break-word}
+      .prescription-preview .medicine-table col:nth-child(1){width:var(--rx-med-col-1,8%)}
+      .prescription-preview .medicine-table col:nth-child(2){width:var(--rx-med-col-2,34%)}
+      .prescription-preview .medicine-table col:nth-child(3){width:var(--rx-med-col-3,13%)}
+      .prescription-preview .medicine-table col:nth-child(4){width:var(--rx-med-col-4,20%)}
+      .prescription-preview .medicine-table col:nth-child(5){width:var(--rx-med-col-5,10%)}
+      .prescription-preview .medicine-table col:nth-child(6){width:var(--rx-med-col-6,15%)}
+      .prescription-preview .injection-table col:nth-child(1){width:var(--rx-inj-col-1,8%)}
+      .prescription-preview .injection-table col:nth-child(2){width:var(--rx-inj-col-2,32%)}
+      .prescription-preview .injection-table col:nth-child(3){width:var(--rx-inj-col-3,16%)}
+      .prescription-preview .injection-table col:nth-child(4){width:var(--rx-inj-col-4,13%)}
+      .prescription-preview .injection-table col:nth-child(5){width:var(--rx-inj-col-5,21%)}
+      .prescription-preview .injection-table col:nth-child(6){width:var(--rx-inj-col-6,10%)}
+      .prescription-preview .rx-print-row-instructions{display:block;margin-top:1mm;font-size:11pt;text-align:left}
+      .prescription-preview .rx-food-legend{font-size:9.5pt;text-align:left}
+      .prescription-preview .rx-plain-entry{margin:0;padding:var(--rx-row-gap-mm,1mm) 0;color:var(--rx-ink-color,#000);font-size:11pt;line-height:1.15;overflow-wrap:anywhere}
+      .prescription-preview .rx-continuation-label{position:absolute;right:6mm;top:7mm;color:#000;font-size:8pt}
+      @media print{
+        html,body{width:215mm!important;margin:0!important;padding:0!important}
+        body{background:transparent!important}
+        .prescription-preview{width:215mm!important;margin:0!important;padding:0!important;transform:none!important}
+        .prescription-preview .prescription-page,.prescription-preview .print-sheet{position:relative;width:215mm;height:275mm;margin:0;padding:0;border:0;overflow:hidden;transform:none!important;background:transparent;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+        .prescription-preview .template-image,.prescription-preview .template-layer,.screen-only,.print-controls{display:none!important}
+        .prescription-preview .print-field,.prescription-preview .diagnosis-field{position:absolute;margin:0;padding:0;color:#000;background:transparent;border:0;box-shadow:none;transform:none!important;font-family:Arial,sans-serif}
+      }
+      @media screen and (max-width:760px){
+        .prescription-preview .prescription-page{width:min(100vw,215mm);height:auto;aspect-ratio:215/275;margin:8px auto}
+      }`;
+  }
+
+  async function downloadPrescriptionDocumentPdf(pageMarkup, patient, version, layout = readPrescriptionPrintLayout()) {
+    let container = null;
+    try {
+      const createPdf = await loadHtml2Pdf();
+      container = document.createElement('main');
+      container.id = 'prescriptionPdfRender';
+      container.classList.add('prescription-preview', 'preview-data-only');
+      container.setAttribute('aria-hidden', 'true');
+      container.style.cssText = `position:fixed;left:0;top:0;width:${PRESCRIPTION_SHEET_WIDTH_MM}mm;background:#fff;z-index:999999;overflow:visible;pointer-events:none`;
+      container.innerHTML = `<style>${getPrescriptionPrintStyles()}#prescriptionPdfRender .prescription-page{margin:0}</style>${pageMarkup}`;
+      document.body.appendChild(container);
+      applyPrescriptionPrintLayout(container, layout);
+      await Promise.resolve(document.fonts?.ready);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pagination = paginatePrescriptionPrintDocument(container, layout);
+      if (pagination.fatal) {
+        throw new Error('A prescription row is taller than the printable area. Edit the entry or its instructions before exporting.');
+      }
+      if (pagination.overflow && !window.confirm(
+        `This prescription needs ${pagination.pageCount} pages. Approve a continuation sheet to download the complete PDF?`,
+      )) return;
+      container.style.height = `${pagination.pageCount * PRESCRIPTION_SHEET_HEIGHT_MM}mm`;
+      const safePatientName = String(patient.name || 'Patient')
+        .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+        .trim() || 'Patient';
+      const visitDate = String(version.visitDate || '').slice(0, 10) || 'visit';
+      await createPdf()
+        .set({
+          margin: 0,
+          filename: `${safePatientName}-Prescription-${visitDate}.pdf`,
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: {
+            scale: 2,
+            useCORS: true,
+            backgroundColor: '#ffffff',
+            scrollX: 0,
+            scrollY: 0,
+            onclone: (clonedDocument, clonedElement) => {
+              const height = `${pagination.pageCount * PRESCRIPTION_SHEET_HEIGHT_MM}mm`;
+              clonedElement.style.height = height;
+              const renderRoot = clonedDocument.querySelector('#prescriptionPdfRender');
+              if (renderRoot) renderRoot.style.height = height;
+            },
+          },
+          jsPDF: {
+            unit: 'mm',
+            format: [PRESCRIPTION_SHEET_WIDTH_MM, PRESCRIPTION_SHEET_HEIGHT_MM],
+            orientation: 'portrait',
+          },
+          pagebreak: { mode: ['css', 'legacy'] },
+        })
+        .from(container)
+        .save();
+      showToast('Prescription PDF downloaded.');
+    } catch (error) {
+      console.error('Unable to generate prescription PDF.', error);
+      showToast(error.message || 'Unable to save the prescription as a PDF.');
+    } finally {
+      container?.remove();
+    }
+  }
+
+  function openPrescriptionDocument(patient, record, version, { autoPrint = false, download = false } = {}) {
     const language = getPrescriptionOutputLanguage();
     const label = (english, tamil) => language === 'english' ? english : language === 'tamil' ? tamil : `${english} / ${tamil}`;
-    const recordedVitals = record.vitalsRecords?.[0] || record.vitalsRecord || {};
-    const readVital = (name) => record[name] ?? recordedVitals[name];
     const hasValue = (value) => value !== null && value !== undefined && String(value).trim() !== '';
+    const recordedVitals = record.vitalsRecords?.[0] || record.vitalsRecord || {};
+    const readVital = (name) => hasValue(record[name]) ? record[name] : recordedVitals[name];
     const displayValue = (value) => hasValue(value) ? String(value).trim() : '';
     const displayNumber = (value) => {
       if (!hasValue(value)) return '';
@@ -8269,22 +9314,51 @@
       const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
       return match ? `${match[3]}/${match[2]}/${match[1]}` : date;
     };
+    const dateComponents = (value) => {
+      const date = prescriptionDate(value);
+      const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date);
+      return match ? [match[1], match[2], match[3]] : [];
+    };
+    const printableDiagnosis = (value) => String(value || '')
+      .split(/\r?\n/)
+      .map((line) => {
+        const parts = line.split(/\s+—\s+/).map((part) => part.trim()).filter(Boolean);
+        const clinicalDetails = parts.filter((part) => !/^\[(?:provisional|confirmed|differential|final|suspected)\]$/i.test(part));
+        if (!clinicalDetails.length) return '';
+        const seen = new Set();
+        return parts.filter((part) => {
+          const key = part.toLocaleLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        }).join(' — ');
+      })
+      .filter(Boolean)
+      .join('\n');
     const followUpDate = version.nextVisitDate || record.followUpDate || '';
     const age = patientAge(patient).replace(/\s*yrs?$/i, '');
     const genderValue = String(patient.gender || '').trim();
     const gender = ({ MALE: 'Male', FEMALE: 'Female', OTHER: 'Other' })[genderValue.toUpperCase()] || genderValue;
     const systolic = readVital('systolicMmHg');
     const diastolic = readVital('diastolicMmHg');
-    const bloodPressure = displayValue(record.bloodPressure)
+    const bloodPressure = displayValue(readVital('bloodPressure'))
       || (hasValue(systolic) || hasValue(diastolic) ? `${displayValue(systolic)}/${displayValue(diastolic)}` : '');
+    const bloodPressureParts = /^(\s*[^/]+\s*)\/\s*([^/]+\s*)$/.exec(bloodPressure);
+    const systolicValue = displayValue(systolic) || bloodPressureParts?.[1]?.trim() || (bloodPressure.includes('/') ? '' : bloodPressure);
+    const diastolicValue = displayValue(diastolic) || bloodPressureParts?.[2]?.trim() || '';
     const temperatureC = readVital('temperatureC');
     const recordedTemperatureF = readVital('temperatureF');
-    const temperatureF = hasValue(recordedTemperatureF)
-      ? recordedTemperatureF
-      : hasValue(temperatureC) ? (Number(temperatureC) * 9 / 5 + 32).toFixed(1) : '';
-    const temperature = hasValue(temperatureF) && hasValue(temperatureC)
-      ? `${displayNumber(temperatureF)} / ${displayNumber(temperatureC)}`
-      : displayNumber(temperatureF || temperatureC);
+    const recordedTemperatureUnit = String(readVital('temperatureEnteredUnit') || '').toUpperCase();
+    const temperatureUsesFahrenheit = recordedTemperatureUnit === 'FAHRENHEIT'
+      || (!['CELSIUS', 'FAHRENHEIT'].includes(recordedTemperatureUnit) && !hasValue(temperatureC) && hasValue(recordedTemperatureF));
+    const selectedTemperature = temperatureUsesFahrenheit
+      ? hasValue(recordedTemperatureF)
+        ? recordedTemperatureF
+        : hasValue(temperatureC) ? (Number(temperatureC) * 9 / 5 + 32).toFixed(1) : ''
+      : hasValue(temperatureC)
+        ? temperatureC
+        : hasValue(recordedTemperatureF) ? ((Number(recordedTemperatureF) - 32) * 5 / 9).toFixed(1) : '';
+    const temperature = displayNumber(selectedTemperature);
     const heightCm = readVital('heightCm');
     const weightKg = readVital('weightKg');
     const recordedBmi = readVital('bmi');
@@ -8310,91 +9384,124 @@
       .map((value) => String(value || '').trim())
       .filter(Boolean);
     const knownCase = [...new Set(knownCases)].join(', ');
+    const knownCaseParts = knownCase.split(/\r?\n|,\s*/).filter(Boolean);
+    const knownCaseLines = [
+      knownCaseParts[0] || '',
+      knownCaseParts[1] || '',
+      knownCaseParts.slice(2).join(', '),
+    ];
     const medicineItems = Array.isArray(version.medications) ? version.medications : [];
-    const sectionNames = {
-      TABLET: label('Medicines', 'மருந்துகள்'),
-      INJECTION: label('Injections', 'ஊசிகள்'),
-      NEBULIZATION: label('Nebulization', 'நெபுலைசேஷன்'),
-    };
-    const frequencyMeaning = (frequency) => {
-      const slots = String(frequency || '').split(/\s*-\s*/);
-      if (slots.length !== 3 && slots.length !== 4) return '';
-      const times = slots.length === 4 ? ['Morning', 'Afternoon', 'Evening', 'Night'] : ['Morning', 'Afternoon', 'Night'];
-      const tamilTimes = { Morning: 'காலை', Afternoon: 'மதியம்', Evening: 'மாலை', Night: 'இரவு' };
-      return slots.map((dose, index) => dose === '0' ? '' : `${dose} ${label(times[index], tamilTimes[times[index]])}`).filter(Boolean).join(' · ');
-    };
-    const foodTimingTamil = {
-      'Before food': 'உணவுக்கு முன்',
-      'Before Food (AC)': 'உணவுக்கு முன் (AC)',
-      'After food': 'உணவுக்குப் பின்',
-      'After Food (PC)': 'உணவுக்குப் பின் (PC)',
-      'With food': 'உணவுடன்',
-      'Empty Stomach': 'வெறும் வயிற்றில்',
-      'Before Breakfast': 'காலை உணவுக்கு முன்',
-      'After Breakfast': 'காலை உணவுக்குப் பின்',
-      'At Bedtime': 'படுக்கைக்கு முன்',
-      'Any time': 'எந்த நேரத்திலும்',
-    };
-    const blocks = [];
-    let serial = 0;
-    const addMedicationSection = (section) => {
-      const items = medicineItems.filter((item) => (item.section || 'TABLET') === section);
-      if (!items.length) return;
-      blocks.push({ html: `<div class="rx-section-title">${sectionNames[section]}</div>`, lines: 1 });
-      items.forEach((item) => {
-        serial += 1;
-        const name = item.name || item.medicineName || item.medicine?.name || '';
-        const main = [
-          `${serial}. ${name}${item.strength ? ` · ${item.strength}` : ''}`,
-          item.dosage ? `${label('Dose', 'அளவு')}: ${item.dosage}` : '',
-        ].filter(Boolean).join(' · ');
-        const frequency = String(item.frequency || '').trim();
-        const details = [
-          frequency ? `${label('Frequency', 'அட்டவணை')}: ${frequency}${frequencyMeaning(frequency) ? ` (${frequencyMeaning(frequency)})` : ''}` : '',
-          item.foodTiming ? `${label('Food', 'உணவு')}: ${label(item.foodTiming, foodTimingTamil[item.foodTiming] || item.foodTiming)}` : '',
-          item.route ? `${label('Route', 'வழி')}: ${item.route}` : '',
-          item.durationDays ? `${label('Duration', 'காலம்')}: ${item.durationDays} ${label('days', 'நாட்கள்')}` : '',
-          hasValue(item.quantity) ? `${label('Qty', 'அளவு')}: ${item.quantity}` : '',
-          item.startFrom ? `${label('Start', 'தொடக்கம்')}: ${item.startFrom}` : '',
-        ].filter(Boolean).join(' · ');
-        const instructions = item.instructions ? `${label('Instructions', 'வழிமுறைகள்')}: ${item.instructions}` : '';
-        const escapeText = (text) => escapeHtml(text);
-        const html = `<article class="rx-entry"><b>${escapeText(main)}</b>${details ? `<div>${escapeText(details)}</div>` : ''}${instructions ? `<div>${escapeText(instructions)}</div>` : ''}</article>`;
-        const lineCount = (text) => Math.max(1, Math.ceil(text.length / 68));
-        blocks.push({ html, lines: lineCount(main) + (details ? lineCount(details) : 0) + (instructions ? lineCount(instructions) : 0) + 1 });
-      });
-    };
-    addMedicationSection('TABLET');
-    addMedicationSection('INJECTION');
-    addMedicationSection('NEBULIZATION');
-    const ivFluids = Array.isArray(version.ivFluids) ? version.ivFluids : [];
-    if (ivFluids.length) {
-      blocks.push({ html: `<div class="rx-section-title">${label('IV Fluids', 'நரம்புவழி திரவங்கள்')}</div>`, lines: 1 });
-      ivFluids.forEach((fluid) => {
-        const text = [
-          fluid.type,
-          hasValue(fluid.quantityMl) ? `${fluid.quantityMl} ml` : '',
-          fluid.flowRate,
-          fluid.duration,
-          fluid.instructions,
-        ].filter(Boolean).join(' · ');
-        blocks.push({ html: `<article class="rx-entry">${escapeHtml(text)}</article>`, lines: Math.max(2, Math.ceil(text.length / 68) + 1) });
-      });
-    }
-    const pages = [{ blocks: [], instructionLines: [], continuedInstructions: false }];
-    let pageLines = 0;
-    const maxFlowLines = 27;
-    blocks.forEach((block) => {
-      if (pageLines && pageLines + block.lines > maxFlowLines) {
-        pages.push({ blocks: [], instructionLines: [], continuedInstructions: false });
-        pageLines = 0;
+    const tabletItems = medicineItems.filter((item) => (item.section || 'TABLET') === 'TABLET');
+    const injectionItems = medicineItems.filter((item) => item.section === 'INJECTION');
+    const nebulizationItems = medicineItems.filter((item) => item.section === 'NEBULIZATION');
+    const medicineFrequency = (item) => {
+      const slots = String(item.frequency || '').trim().split(/\s*-\s*/);
+      if (slots.length === 3) return slots.join('-');
+      if (slots.length === 4) {
+        const evening = slots[2] === '0' ? '' : ` · E ${slots[2]}`;
+        return `${slots[0]}-${slots[1]}-${slots[3]}${evening}`;
       }
-      pages[pages.length - 1].blocks.push(block.html);
-      pageLines += block.lines;
+      return String(item.frequency || '').trim();
+    };
+    const foodAbbreviation = (value) => {
+      const food = String(value || '').trim();
+      if (/before food|before breakfast|empty stomach|\bac\b/i.test(food)) return 'BF';
+      if (/after food|after breakfast|\bpc\b/i.test(food)) return 'AF';
+      return food;
+    };
+    const additionalMedicineInstructions = (item) => {
+      let instructions = String(item.instructions || '').trim();
+      if (!['BF', 'AF'].includes(foodAbbreviation(item.foodTiming))) return instructions;
+      instructions = instructions
+        .replace(/\b(?:take\s+)?(?:before|after)\s+(?:food|meals?|breakfast)\b/gi, '')
+        .replace(/\bempty stomach\b/gi, '')
+        .replace(/^[\s,;:.·-]+|[\s,;:.·-]+$/g, '')
+        .trim();
+      return /^(?:take|with)$/i.test(instructions) ? '' : instructions;
+    };
+    const tableSection = (title, tableClass, columns, headers, rows) => rows.length
+      ? `<section class="rx-print-section" data-rx-print-section="${tableClass}">
+          <h2 class="rx-print-section-title">${title}</h2>
+          <table class="rx-print-table ${tableClass}">
+            <colgroup>${columns.map((index) => `<col style="--column-index:${index}" />`).join('')}</colgroup>
+            <thead><tr>${headers.map((header) => `<th scope="col">${header}</th>`).join('')}</tr></thead>
+            <tbody>${rows.join('')}</tbody>
+          </table>
+        </section>`
+      : '';
+    const medicineRows = tabletItems.map((item, index) => {
+      const name = [item.name || item.medicineName || item.medicine?.name || '', item.strength || '']
+        .filter(Boolean).join(' · ');
+      const instructions = additionalMedicineInstructions(item);
+      return `<tr data-rx-print-group>
+        <td>${index + 1}</td>
+        <td>${escapeHtml(name)}${instructions ? `<span class="rx-print-row-instructions">${escapeHtml(instructions)}</span>` : ''}</td>
+        <td>${escapeHtml(item.dosage || '')}</td>
+        <td>${escapeHtml(medicineFrequency(item))}</td>
+        <td>${escapeHtml(item.durationDays || '')}</td>
+        <td>${escapeHtml(foodAbbreviation(item.foodTiming))}</td>
+      </tr>`;
     });
-    const investigationText = (Array.isArray(version.investigations) ? version.investigations : []).map((item) =>
+    if (tabletItems.some((item) => ['BF', 'AF'].includes(foodAbbreviation(item.foodTiming)))) {
+      medicineRows.push('<tr class="rx-food-legend" data-rx-print-group><td colspan="6">BF = Before food; AF = After food</td></tr>');
+    }
+    const medicineTable = tableSection(
+      'Medicines',
+      'medicine-table',
+      [1, 2, 3, 4, 5, 6],
+      ['No.', 'Medicine & Strength', 'Dose', 'M-A-N', 'Days', 'Food'],
+      medicineRows,
+    );
+    const injectionRows = injectionItems.map((item, index) => {
+      const name = [item.name || item.medicineName || item.medicine?.name || '', item.strength || '']
+        .filter(Boolean).join(' · ');
+      const instructions = String(item.instructions || '').trim();
+      return `<tr data-rx-print-group>
+        <td>${index + 1}</td>
+        <td>${escapeHtml(name)}${instructions ? `<span class="rx-print-row-instructions">${escapeHtml(instructions)}</span>` : ''}</td>
+        <td>${escapeHtml([item.dosage || '', item.doseUnit || ''].filter(Boolean).join(' '))}</td>
+        <td>${escapeHtml(item.route || '')}</td>
+        <td>${escapeHtml(item.frequency || '')}</td>
+        <td>${escapeHtml(item.durationDays || '')}</td>
+      </tr>`;
+    });
+    const injectionTable = tableSection(
+      'Injections',
+      'injection-table',
+      [1, 2, 3, 4, 5, 6],
+      ['No.', 'Injection & Strength', 'Dose', 'Route', 'Freq.', 'Days'],
+      injectionRows,
+    );
+    const plainSection = (title, entries) => {
+      const content = entries.filter(Boolean);
+      return content.length
+        ? `<section class="rx-print-plain-section">${title ? `<h2 class="rx-print-section-title">${title}</h2>` : ''}${content.map((entry) => `<div class="rx-plain-entry" data-rx-print-group>${escapeHtml(entry)}</div>`).join('')}</section>`
+        : '';
+    };
+    const nebulizationMarkup = plainSection(
+      label('Nebulization', 'நெபுலைசேஷன்'),
+      nebulizationItems.map((item) => [
+        item.name || item.medicineName || '',
+        item.dosage || '',
+        item.frequency || '',
+        item.durationDays ? `${item.durationDays} days` : '',
+        item.instructions || '',
+      ].filter(Boolean).join(' · ')),
+    );
+    const ivFluids = Array.isArray(version.ivFluids) ? version.ivFluids : [];
+    const ivFluidMarkup = plainSection(
+      label('IV Fluids', 'நரம்புவழி திரவங்கள்'),
+      ivFluids.map((fluid) => [
+        fluid.type,
+        hasValue(fluid.quantityMl) ? `${fluid.quantityMl} ml` : '',
+        fluid.flowRate,
+        fluid.duration,
+        fluid.instructions,
+      ].filter(Boolean).join(' · ')),
+    );
+    const investigationEntries = (Array.isArray(version.investigations) ? version.investigations : []).map((item) =>
       [item.name || '', item.instructions || ''].filter(Boolean).join(' · ')
-    ).filter(Boolean).join('\n');
+    ).filter(Boolean);
     const referral = version.referral && typeof version.referral === 'object'
       ? [version.referral.hospitalName, version.referral.doctorName, version.referral.reason, version.referral.notes].filter(Boolean).join(' · ')
       : '';
@@ -8404,75 +9511,504 @@
       .filter((line) => !/^(Past illness|Habits|Family history|Surgical\/obstetric|Current medication|Diagnosis status):\s*/i.test(line))
       .map((line) => line.trim())
       .filter(Boolean);
-    const additionalInstructions = [...instructionNotes, version.followUpInstructions || record.followUpInstructions || ''].filter(Boolean).join('\n');
-    const wrapText = (text, maxCharacters) => {
-      const lines = [];
-      String(text).split(/\r?\n/).forEach((paragraph) => {
-        const words = paragraph.split(/\s+/).filter(Boolean);
-        let line = '';
-        words.forEach((word) => {
-          if (line && `${line} ${word}`.length > maxCharacters) {
-            lines.push(line);
-            line = word;
-          } else {
-            line = line ? `${line} ${word}` : word;
-          }
-        });
-        if (line) lines.push(line);
-      });
-      return lines;
-    };
-    const noteLines = wrapText(additionalInstructions, 78);
-    const noteChunks = [];
-    for (let index = 0; index < noteLines.length; index += 6) noteChunks.push(noteLines.slice(index, index + 6));
-    if (noteChunks.length) {
-      pages[pages.length - 1].instructionLines = noteChunks[0];
-      noteChunks.slice(1).forEach((lines) => pages.push({ blocks: [], instructionLines: lines, continuedInstructions: true }));
-    }
+    const additionalInstructionEntries = [
+      ...instructionNotes,
+      version.followUpInstructions || record.followUpInstructions || '',
+    ].map((entry) => String(entry || '').trim()).filter(Boolean);
+    const clinicalEntries = [
+      version.symptoms || record.symptoms,
+      version.consultationNotes || record.consultationNotes,
+    ].map((entry) => String(entry || '').trim()).filter(Boolean);
+    const clinicalMarkup = plainSection('', clinicalEntries);
+    const instructionsMarkup = plainSection('', additionalInstructionEntries);
     const templateUrl = new URL('assets/csk-prescription-template.png', window.location.href).href;
-    const textOverlay = (className, value) => hasValue(value)
-      ? `<span class="data-field ${className}">${escapeHtml(value)}</span>`
+    const textOverlay = (fieldId, value) => hasValue(value)
+      ? `<span class="data-field print-field" data-layout-field="${fieldId}"><span class="data-field-content">${escapeHtml(value)}</span></span>`
       : '';
-    const pageMarkup = pages.map((page, index) => {
-      const instructions = page.instructionLines.length
-        ? `<div class="rx-instructions"><b>${label(page.continuedInstructions ? 'Additional instructions (continued)' : 'Additional instructions', page.continuedInstructions ? 'கூடுதல் வழிமுறைகள் (தொடர்ச்சி)' : 'கூடுதல் வழிமுறைகள்')}</b><div>${page.instructionLines.map(escapeHtml).join('<br>')}</div></div>`
-        : '';
-      return `<article class="prescription-page" aria-label="Prescription page ${index + 1}">
-        <img class="template-image" src="${escapeHtml(templateUrl)}" alt="CSK Clinic original prescription sheet" loading="eager" decoding="sync" fetchpriority="high" />
-        ${textOverlay('visit-date', prescriptionDate(version.visitDate || record.visitDate))}
-        ${textOverlay('follow-up-date', prescriptionDate(followUpDate))}
-        ${textOverlay('patient-name', patient.name)}
-        ${textOverlay('patient-age', age)}
-        ${textOverlay('patient-gender', gender)}
-        ${textOverlay('vital-bp', bloodPressure)}
-        ${textOverlay('vital-pr', displayNumber(readVital('pulseBpm')))}
-        ${textOverlay('vital-temperature', temperature)}
-        ${textOverlay('vital-spo2', displayNumber(readVital('spo2Percent')))}
-        ${textOverlay('vital-cbg', displayNumber(readVital('cbgMgDl')))}
-        ${textOverlay('vital-height', displayNumber(heightCm))}
-        ${textOverlay('vital-weight', displayNumber(weightKg))}
-        ${textOverlay('vital-bmi', bmi)}
-        ${textOverlay('known-case', knownCase)}
-        ${textOverlay('investigations', investigationText)}
-        ${textOverlay('referral-details', referralDetails)}
-        <div class="rx-flow">${page.blocks.join('')}</div>
-        ${instructions}
-      </article>`;
-    }).join('');
+    const dateOverlay = (fieldPrefix, value) => {
+      const [day, month, year] = dateComponents(value);
+      return [
+        textOverlay(`${fieldPrefix}Day`, day),
+        textOverlay(`${fieldPrefix}Month`, month),
+        textOverlay(`${fieldPrefix}Year`, year),
+      ].join('');
+    };
+    const diagnosis = printableDiagnosis(version.diagnosisName) || printableDiagnosis(record.diagnosis);
+    const pageMarkup = `<article class="prescription-page print-sheet" aria-label="Prescription page 1">
+      <img class="template-image template-layer" src="${escapeHtml(templateUrl)}" alt="CSK Clinic original prescription sheet" loading="eager" decoding="sync" fetchpriority="high" />
+      ${dateOverlay('visitDate', version.visitDate || record.visitDate)}
+      ${dateOverlay('followUpDate', followUpDate)}
+      ${textOverlay('patientName', patient.name)}
+      ${textOverlay('patientAge', age)}
+      ${textOverlay('patientGender', gender)}
+      ${textOverlay('vitalSystolic', systolicValue)}
+      ${textOverlay('vitalDiastolic', diastolicValue)}
+      ${textOverlay('vitalPulse', displayNumber(readVital('pulseBpm')))}
+      ${textOverlay('vitalTemperature', temperature)}
+      ${textOverlay('vitalSpo2', displayNumber(readVital('spo2Percent')))}
+      ${textOverlay('vitalCbg', displayNumber(readVital('cbgMgDl')))}
+      ${textOverlay('vitalHeight', displayNumber(heightCm))}
+      ${textOverlay('vitalWeight', displayNumber(weightKg))}
+      ${textOverlay('vitalBmi', bmi)}
+      ${knownCaseLines.map((entry, index) => textOverlay(`knownCase${index + 1}`, entry)).join('')}
+      ${textOverlay('investigation1', investigationEntries[0] || '')}
+      ${textOverlay('investigation2', investigationEntries.slice(1).join(' · '))}
+      ${textOverlay('referralDetails', referralDetails)}
+      ${diagnosis ? `      <span class="diagnosis-field print-field">${escapeHtml(diagnosis)}</span>` : ''}
+      <div class="rx-flow">${medicineTable}${injectionTable}${clinicalMarkup}${nebulizationMarkup}${ivFluidMarkup}${instructionsMarkup}</div>
+    </article>`;
+    if (download) {
+      void downloadPrescriptionDocumentPdf(pageMarkup, patient, version, readPrescriptionPrintLayout());
+      return;
+    }
+    const testFieldValues = {
+      visitDateDay: '16',
+      visitDateMonth: '12',
+      visitDateYear: '2026',
+      followUpDateDay: '23',
+      followUpDateMonth: '12',
+      followUpDateYear: '2026',
+      patientName: 'TEST PATIENT',
+      patientAge: '52',
+      patientGender: 'Female',
+      vitalSystolic: '120',
+      vitalDiastolic: '80',
+      vitalPulse: '72',
+      vitalTemperature: '37.0',
+      vitalSpo2: '98',
+      vitalCbg: '105',
+      vitalHeight: '165',
+      vitalWeight: '62',
+      vitalBmi: '22.8',
+      knownCase1: 'Test known case',
+      knownCase2: 'Test history line 2',
+      knownCase3: 'Test history line 3',
+      investigation1: 'Test investigation 1',
+      investigation2: 'Test investigation 2',
+      referralDetails: 'Test referral details',
+    };
+    const testFieldsMarkup = Object.entries(testFieldValues)
+      .map(([fieldId, value]) => textOverlay(fieldId, value))
+      .join('');
+    const testMedicineTable = tableSection(
+      'Medicines',
+      'medicine-table',
+      [1, 2, 3, 4, 5, 6],
+      ['No.', 'Medicine & Strength', 'Dose', 'M-A-N', 'Days', 'Food'],
+      ['<tr data-rx-print-group><td>1</td><td>SAMPLE MEDICINE / SAMPLE STRENGTH - ALIGNMENT ONLY</td><td>SAMPLE DOSE</td><td>N/A</td><td>N/A</td><td>N/A</td></tr>'],
+    );
+    const testInjectionTable = tableSection(
+      'Injections',
+      'injection-table',
+      [1, 2, 3, 4, 5, 6],
+      ['No.', 'Injection & Strength', 'Dose', 'Route', 'Freq.', 'Days'],
+      ['<tr data-rx-print-group><td>1</td><td>SAMPLE INJECTION / SAMPLE STRENGTH - ALIGNMENT ONLY</td><td>SAMPLE DOSE UNIT</td><td>Other</td><td>SAMPLE</td><td>N/A</td></tr>'],
+    );
+    const testPageMarkup = `<article class="prescription-page print-sheet" aria-label="Alignment test page">
+      ${testFieldsMarkup}
+      <span class="diagnosis-field print-field">Test diagnosis - ALIGNMENT ONLY</span>
+      <div class="rx-flow">${testMedicineTable}${testInjectionTable}${plainSection('', ['Test additional advice', 'Test dietary advice', 'Test in-clinic instruction'])}</div>
+    </article>`;
     const popup = window.open('', '_blank', 'width=900,height=1000');
     if (!popup) {
       showToast('Allow pop-ups to print the prescription.');
       return;
     }
+    let printLayout = readPrescriptionPrintLayout();
+    const calibrationInputs = [
+      ['rxXmm', 'Table X (mm)', 0, 150, 0.1],
+      ['rxYmm', 'Table Y (mm)', 40, 190, 0.1],
+      ['rxWidthMm', 'Table width (mm)', 60, 130, 0.1],
+      ['rxHeightMm', 'Available height (mm)', 40, 160, 0.1],
+      ['diagnosisXmm', 'Diagnosis X (mm)', 0, 102, 0.1],
+      ['diagnosisYmm', 'Diagnosis top (mm)', 60, 120, 0.1],
+      ['diagnosisFontPt', 'Diagnosis font (pt)', 8, 18, 0.1],
+      ['globalOffsetXmm', 'Global X offset (mm)', -20, 20, 0.1],
+      ['globalOffsetYmm', 'Global Y offset (mm)', -20, 20, 0.1],
+      ['horizontalScalePercent', 'Horizontal mapping (%)', 85, 115, 0.1],
+      ['verticalScalePercent', 'Vertical mapping (%)', 85, 115, 0.1],
+      ['medicineFontPt', 'Medicine body font (pt)', 8, 14, 0.1],
+      ['injectionFontPt', 'Injection body font (pt)', 8, 14, 0.1],
+      ['tableHeaderFontPt', 'Table heading font (pt)', 8, 12, 0.1],
+      ['sectionTitleFontPt', 'Section title font (pt)', 8, 14, 0.1],
+      ['rowGapMm', 'Row spacing (mm)', 0, 5, 0.1],
+      ['tableGapMm', 'Table gap (mm)', 0, 10, 0.1],
+    ];
+    const calibrationMarkup = calibrationInputs.map(([key, title, min, max, step]) =>
+      `<label>${title}<input type="number" data-layout-key="${key}" min="${min}" max="${max}" step="${step}" value="${printLayout[key]}" /></label>`
+    ).join('') + `
+      <label>Ink color<select data-layout-key="inkColor">
+        <option value="#000000" ${printLayout.inkColor === '#000000' ? 'selected' : ''}>Black</option>
+        <option value="#102744" ${printLayout.inkColor === '#102744' ? 'selected' : ''}>Dark navy</option>
+      </select></label>`;
+    const fieldDisplayName = (name) => name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (letter) => letter.toUpperCase());
+    const fieldCalibrationMarkup = Object.entries(printLayout.fields).map(([fieldId, field]) =>
+      `<tr data-field-calibration="${fieldId}">
+        <th scope="row">${fieldDisplayName(fieldId)}</th>
+        ${['xMm', 'underlineYmm', 'adjustXmm', 'adjustYmm', 'baselineGapMm', 'fontPt', 'maxWidthMm', 'maxLines'].map((setting) => {
+          const value = field[setting];
+          const min = setting.startsWith('adjust') ? -20 : 0;
+          const max = setting === 'fontPt' ? 18 : setting === 'maxWidthMm' ? 215 : setting === 'maxLines' ? 3 : 275;
+          const step = setting === 'maxLines' ? 1 : 0.1;
+          return `<td><input type="number" data-field-id="${fieldId}" data-field-setting="${setting}" min="${min || (setting === 'maxLines' ? 1 : 0)}" max="${max}" step="${step}" value="${value}" aria-label="${fieldDisplayName(fieldId)} ${fieldDisplayName(setting)}" /></td>`;
+        }).join('')}
+        <td><select data-field-id="${fieldId}" data-field-setting="textAlign" aria-label="${fieldDisplayName(fieldId)} alignment">
+          ${['left', 'center', 'right'].map((alignment) => `<option value="${alignment}" ${field.textAlign === alignment ? 'selected' : ''}>${alignment}</option>`).join('')}
+        </select></td>
+        <td><select data-field-id="${fieldId}" data-field-setting="fontWeight" aria-label="${fieldDisplayName(fieldId)} font weight">
+          ${[400, 500, 600, 700].map((weight) => `<option value="${weight}" ${field.fontWeight === weight ? 'selected' : ''}>${weight}</option>`).join('')}
+        </select></td>
+        <td><output data-field-position="${fieldId}"></output></td>
+        <td class="print-field-actions">
+          ${[['up', 'Up'], ['down', 'Down'], ['left', 'Left'], ['right', 'Right']].map(([direction, title]) =>
+            `<button type="button" data-field-id="${fieldId}" data-field-action="${direction}" aria-label="Move ${title} ${fieldDisplayName(fieldId)}">${title}</button>`
+          ).join('')}
+          <button type="button" data-field-id="${fieldId}" data-field-action="reset" aria-label="Reset Field Position ${fieldDisplayName(fieldId)}">Reset Field Position</button>
+        </td>
+      </tr>`
+    ).join('');
     popup.document.open();
     popup.document.write(`<!doctype html><html lang="${language === 'tamil' ? 'ta' : 'en'}"><head><meta charset="utf-8"><link rel="preload" as="image" href="${escapeHtml(templateUrl)}"><title>${escapeHtml(patient.name)} - Prescription</title><style>
-      *{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#10254a;font:2.2mm Arial,"Noto Sans Tamil","Nirmala UI",sans-serif}.prescription-page{position:relative;width:210mm;height:297mm;margin:10px auto;overflow:hidden;background:#fff;page-break-after:always;break-after:page}.prescription-page:last-of-type{page-break-after:auto;break-after:auto}.template-image{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.data-field{position:absolute;display:block;overflow-wrap:anywhere;line-height:1.15;font-size:2.3mm;color:#10254a}.visit-date{left:11%;top:26.3%;width:19%;height:2.3%}.follow-up-date{left:73%;top:26.3%;width:22%;height:2.3%}.patient-name{left:11.5%;top:31.5%;width:22%;height:2.2%}.patient-age{left:13%;top:36.4%;width:10%;height:2.2%}.patient-gender{left:25.5%;top:36.4%;width:9%;height:2.2%}
-      .vital-bp{left:16.5%;top:42.2%;width:14%;height:2.2%}.vital-pr{left:16.5%;top:45.4%;width:14%;height:2.2%}.vital-temperature{left:16.5%;top:48.6%;width:14%;height:2.2%}.vital-spo2{left:16.5%;top:51.9%;width:14%;height:2.2%}.vital-cbg{left:16.5%;top:55.1%;width:14%;height:2.2%}.vital-height{left:16.5%;top:58.3%;width:14%;height:2.2%}.vital-weight{left:16.5%;top:61.5%;width:14%;height:2.2%}.vital-bmi{left:16.5%;top:64.8%;width:14%;height:2.2%}
-      .known-case{left:4.2%;top:71.1%;width:29%;height:8.1%;font-size:2mm;line-height:1.2}.investigations{left:4.2%;top:80.2%;width:29%;height:4.3%;font-size:1.9mm;line-height:1.2;white-space:pre-wrap}.referral-details{left:4.6%;top:89.5%;width:22%;height:2.2%;font-size:1.8mm;line-height:1.1}.rx-flow{position:absolute;left:39%;right:5.7%;top:40.3%;height:32.2%;overflow:hidden;font-size:2mm;line-height:1.2;overflow-wrap:anywhere}.rx-section-title{font-size:2.35mm;font-weight:700;margin:0 0 1mm}.rx-entry{margin:0 0 1.3mm;line-height:1.2}.rx-entry b{font-weight:700}.rx-instructions{position:absolute;left:39%;right:5.7%;top:73.4%;height:8.4%;overflow:hidden;font-size:1.9mm;line-height:1.2;overflow-wrap:anywhere}.rx-instructions b{display:block;font-size:2.1mm;margin-bottom:.6mm}
-      .print-controls{display:flex;justify-content:center;gap:8px;margin:14px}.print-controls button{padding:9px 16px;border:0;border-radius:6px;background:#10254a;color:#fff;cursor:pointer}
-      @page{size:A4;margin:0}@media print{body{background:#fff;print-color-adjust:exact;-webkit-print-color-adjust:exact}.prescription-page{width:210mm;height:297mm;margin:0}.print-controls{display:none}}@media screen and (max-width:760px){.prescription-page{width:min(100vw,210mm);height:auto;aspect-ratio:210/297;margin:8px auto}.data-field,.rx-flow,.rx-instructions{font-size:1.7vw}.rx-section-title,.rx-instructions b{font-size:1.9vw}}
-    </style></head><body>${pageMarkup}<div class="print-controls"><button onclick="window.print()">Print</button><button onclick="window.print()">Save as PDF</button></div>${autoPrint ? '<script>window.addEventListener("load",()=>setTimeout(()=>window.print(),250));</script>' : ''}</body></html>`);
+      body{margin:0;background:#eef1f5;color:#000;font:10pt Arial,"Noto Sans Tamil","Nirmala UI",sans-serif}
+      ${getPrescriptionPrintStyles()}
+      .print-controls{width:min(215mm,calc(100vw - 24px));margin:12px auto;padding:10px;border:1px solid #dce4e9;border-radius:8px;background:#fff;color:#203750;font:12px Arial,sans-serif}
+      .print-paper-note{margin:0 0 8px;color:#52677d;font-size:11px}
+      .print-toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+      .print-toolbar button{padding:8px 12px;border:1px solid #cad6df;border-radius:5px;background:#fff;color:#203750;cursor:pointer}
+      .print-toolbar button.primary{background:#087c69;color:#fff}
+      .print-warning{margin:8px 0;padding:9px;border:1px solid #d9a24a;background:#fff9eb;color:#473516}
+      .print-warning[hidden]{display:none}
+      .print-calibration{margin-top:8px}
+      .print-calibration-grid{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:7px;margin-top:8px}
+      .print-calibration-profile{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-top:8px}
+      .print-calibration-grid label{display:grid;gap:3px;font-size:10px}
+      .print-calibration-grid input,.print-calibration-grid select,.print-calibration-profile input,.print-calibration-profile select{width:100%;padding:5px;border:1px solid #cbd6df;border-radius:4px;background:#fff}
+      .print-calibration-profile label{display:grid;gap:3px;min-width:180px;font-size:10px}
+      .print-calibration-step{width:100px!important}
+      .print-field-calibration{max-width:100%;overflow:auto;margin-top:10px}
+      .print-field-calibration table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:10px}
+      .print-field-calibration th,.print-field-calibration td{padding:4px;border:1px solid #dce4e9;text-align:left}
+      .print-field-calibration input,.print-field-calibration select{width:78px;padding:4px;border:1px solid #cad6df;border-radius:4px}
+      .print-field-calibration output{display:block;min-width:125px;font:10px Consolas,monospace}
+      .print-field-actions{display:flex;flex-wrap:wrap;gap:4px;max-width:300px}
+      .print-field-actions button{padding:4px 6px;font-size:10px}
+      .print-field-calibration [data-selected="true"]{background:#e8f4ff}
+      .prescription-preview .data-field.calibration-selected{outline:.4mm dashed #087c69;outline-offset:.4mm}
+      @media print{.print-controls{display:none!important}}
+    </style></head><body>
+      <div class="print-controls">
+        <p class="print-paper-note">For accurate alignment, choose custom paper 215 x 275 mm, Portrait, and 100% / Actual size. Disable Fit-to-page and browser headers/footers in print settings.</p>
+        <div class="print-toolbar">
+          <button type="button" id="showFullPreview">Full Preview</button>
+          <button type="button" id="showDataOnly" class="primary">Data-Only Preview</button>
+          <button type="button" id="testPrintPrescription">Test Print</button>
+          <button type="button" id="printPrescription" class="primary">Print Prescription</button>
+        </div>
+        <p class="print-paper-note">Test Print uses fictional sample values only. In Full Preview, select a field and use the arrow keys to fine-tune its position.</p>
+        <div id="printOverflowWarning" class="print-warning" hidden></div>
+        <label id="continuationApprovalLabel" hidden><input id="continuationApproval" type="checkbox" /> I approve printing the complete prescription on continuation sheet(s).</label>
+        <details class="print-calibration">
+          <summary>CSK Clinic Prescription - 215 x 275 mm Print Alignment Settings</summary>
+          <div class="print-calibration-profile">
+            <label>Printer profile<select id="printProfileSelect">
+              <option value="">Current calibration</option>
+              ${Object.keys(readPrescriptionPrintProfiles()).map((name) => `<option value="${escapeHtml(name)}" ${localStorage.getItem(PRESCRIPTION_ACTIVE_PROFILE_KEY) === name ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
+            </select></label>
+            <label>Save as profile<input id="printProfileName" type="text" maxlength="60" placeholder="Printer name" /></label>
+            <button type="button" id="savePrintProfile">Save profile</button>
+          </div>
+          <div class="print-calibration-grid">
+            ${calibrationMarkup}
+            <label>Medicine column widths (%)<input type="text" data-layout-key="medicineColumns" value="${printLayout.medicineColumns.join(',')}" /></label>
+            <label>Injection column widths (%)<input type="text" data-layout-key="injectionColumns" value="${printLayout.injectionColumns.join(',')}" /></label>
+            <label>Adjustment step<select id="calibrationStep">
+              <option value="0.1">0.1 mm</option>
+              <option value="0.5">0.5 mm</option>
+              <option value="1">1 mm</option>
+            </select></label>
+          </div>
+          <details class="print-field-calibration">
+            <summary>Patient field alignment (X/Y, baseline and font)</summary>
+            <table>
+              <thead><tr><th>Field</th><th>X mm</th><th>Underline Y mm</th><th>Adjust X</th><th>Adjust Y</th><th>Baseline gap</th><th>Font pt</th><th>Width mm</th><th>Lines</th><th>Align</th><th>Weight</th><th>Current X/Y mm</th><th>Position controls</th></tr></thead>
+              <tbody id="printFieldCalibrationBody">${fieldCalibrationMarkup}</tbody>
+            </table>
+          </details>
+          <div class="print-toolbar">
+            <button type="button" id="saveCalibration">Save Calibration</button>
+            <button type="button" id="resetCalibration">Reset Calibration</button>
+          </div>
+        </details>
+      </div>
+      <main id="prescriptionPreview" class="prescription-preview preview-data-only">${pageMarkup}</main>
+    </body></html>`);
     popup.document.close();
+    const previewRoot = popup.document.getElementById('prescriptionPreview');
+    const printButton = popup.document.getElementById('printPrescription');
+    const warning = popup.document.getElementById('printOverflowWarning');
+    const approvalLabel = popup.document.getElementById('continuationApprovalLabel');
+    const approval = popup.document.getElementById('continuationApproval');
+    const printProfileSelect = popup.document.getElementById('printProfileSelect');
+    const profileNameInput = popup.document.getElementById('printProfileName');
+    const calibrationStep = popup.document.getElementById('calibrationStep');
+    let activeProfileName = localStorage.getItem(PRESCRIPTION_ACTIVE_PROFILE_KEY) || '';
+    let selectedFieldId = '';
+    let pagination = null;
+    const updateOverflowWarning = (result) => {
+      warning.hidden = !result.overflow && !result.fatal;
+      approvalLabel.hidden = !result.overflow || result.fatal;
+      if (result.fatal) {
+        warning.textContent = result.field
+          ? `The ${fieldDisplayName(result.field)} value does not fit its printed field. Shorten it or adjust its field settings before printing.`
+          : 'A prescription row exceeds the available print area and cannot be split safely. Edit the entry or its instructions before printing.';
+      } else if (result.overflow) {
+        warning.textContent = `This prescription requires ${result.pageCount} pages. Approve a continuation sheet to print all information.`;
+      } else {
+        warning.textContent = '';
+      }
+      printButton.disabled = result.fatal || (result.overflow && !approval.checked);
+    };
+    const highlightSelectedField = () => {
+      previewRoot.querySelectorAll('.data-field[data-layout-field]').forEach((field) => {
+        field.classList.toggle('calibration-selected', field.dataset.layoutField === selectedFieldId);
+      });
+      popup.document.querySelectorAll('tr[data-field-calibration]').forEach((row) => {
+        row.dataset.selected = String(row.dataset.fieldCalibration === selectedFieldId);
+      });
+    };
+    const refreshProfileOptions = () => {
+      const profiles = readPrescriptionPrintProfiles();
+      printProfileSelect.innerHTML = `<option value="">Current calibration</option>${Object.keys(profiles).map((name) =>
+        `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
+      ).join('')}`;
+      printProfileSelect.value = activeProfileName;
+    };
+    const refreshCalibrationControls = () => {
+      popup.document.querySelectorAll('[data-layout-key]').forEach((input) => {
+        const key = input.dataset.layoutKey;
+        input.value = key === 'medicineColumns' || key === 'injectionColumns'
+          ? printLayout[key].join(',')
+          : String(printLayout[key]);
+      });
+      popup.document.querySelectorAll('[data-field-id][data-field-setting]').forEach((input) => {
+        input.value = String(printLayout.fields[input.dataset.fieldId][input.dataset.fieldSetting]);
+      });
+      popup.document.querySelectorAll('[data-field-position]').forEach((position) => {
+        const field = printLayout.fields[position.dataset.fieldPosition];
+        const x = field.xMm + field.adjustXmm;
+        const y = field.underlineYmm + field.adjustYmm;
+        const mappedX = x * printLayout.horizontalScalePercent / 100 + printLayout.globalOffsetXmm;
+        const mappedY = y * printLayout.verticalScalePercent / 100 + printLayout.globalOffsetYmm;
+        position.textContent = `X ${mappedX.toFixed(1)} / Y ${mappedY.toFixed(1)} mm`;
+      });
+      refreshProfileOptions();
+      highlightSelectedField();
+    };
+    const refreshPreviewLayout = () => {
+      approval.checked = false;
+      previewRoot.innerHTML = pageMarkup;
+      applyPrescriptionPrintLayout(previewRoot, printLayout);
+      pagination = paginatePrescriptionPrintDocument(previewRoot, printLayout);
+      updateOverflowWarning(pagination);
+      highlightSelectedField();
+    };
+    const readCalibrationInputs = () => {
+      const next = {
+        ...printLayout,
+        fields: Object.fromEntries(Object.entries(printLayout.fields).map(([fieldId, field]) => [fieldId, { ...field }])),
+        medicineColumns: [...printLayout.medicineColumns],
+        injectionColumns: [...printLayout.injectionColumns],
+      };
+      popup.document.querySelectorAll('[data-layout-key]').forEach((input) => {
+        const key = input.dataset.layoutKey;
+        if (key === 'medicineColumns' || key === 'injectionColumns') {
+          next[key] = input.value.split(',').map((column) => Number(column.trim()));
+        } else if (key === 'inkColor') {
+          next[key] = input.value;
+        } else {
+          next[key] = Number(input.value);
+        }
+      });
+      popup.document.querySelectorAll('[data-field-id][data-field-setting]').forEach((input) => {
+        const field = next.fields[input.dataset.fieldId];
+        const setting = input.dataset.fieldSetting;
+        field[setting] = ['textAlign'].includes(setting) ? input.value : Number(input.value);
+      });
+      return validatePrescriptionPrintLayout(next);
+    };
+    refreshPreviewLayout();
+    refreshCalibrationControls();
+    previewRoot.addEventListener('click', (event) => {
+      const field = event.target.closest('.data-field[data-layout-field]');
+      if (!field) return;
+      selectedFieldId = field.dataset.layoutField;
+      highlightSelectedField();
+    });
+    popup.document.getElementById('showFullPreview').addEventListener('click', () => {
+      previewRoot.classList.remove('preview-data-only');
+    });
+    popup.document.getElementById('showDataOnly').addEventListener('click', () => {
+      previewRoot.classList.add('preview-data-only');
+    });
+    approval.addEventListener('change', () => {
+      printButton.disabled = pagination.fatal || (pagination.overflow && !approval.checked);
+    });
+    calibrationStep.addEventListener('change', () => {
+      const step = calibrationStep.value;
+      popup.document.querySelectorAll('.print-calibration-grid input[type="number"], .print-field-calibration input[type="number"]').forEach((input) => {
+        input.step = step;
+      });
+    });
+    popup.document.getElementById('printFieldCalibrationBody').addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-field-action]');
+      if (!button) return;
+      try {
+        printLayout = readCalibrationInputs();
+        const fieldId = button.dataset.fieldId;
+        const field = printLayout.fields[fieldId];
+        const action = button.dataset.fieldAction;
+        if (action === 'reset') {
+          const defaults = DEFAULT_PRESCRIPTION_FIELD_LAYOUT[fieldId];
+          field.xMm = defaults.xMm;
+          field.underlineYmm = defaults.underlineYmm;
+          field.adjustXmm = defaults.adjustXmm;
+          field.adjustYmm = defaults.adjustYmm;
+        } else {
+          const step = Number(calibrationStep.value);
+          if (action === 'up') field.adjustYmm -= step;
+          if (action === 'down') field.adjustYmm += step;
+          if (action === 'left') field.adjustXmm -= step;
+          if (action === 'right') field.adjustXmm += step;
+          field.adjustXmm = Number(Math.min(20, Math.max(-20, field.adjustXmm)).toFixed(1));
+          field.adjustYmm = Number(Math.min(20, Math.max(-20, field.adjustYmm)).toFixed(1));
+        }
+        printLayout = validatePrescriptionPrintLayout(printLayout);
+        refreshCalibrationControls();
+        refreshPreviewLayout();
+      } catch (error) {
+        warning.hidden = false;
+        warning.textContent = error.message || 'Unable to adjust this prescription field.';
+      }
+    });
+    popup.document.addEventListener('keydown', (event) => {
+      if (!selectedFieldId || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)
+        || event.target.matches('input,select,textarea,button')) return;
+      const field = printLayout.fields[selectedFieldId];
+      const step = Number(calibrationStep.value);
+      if (event.key === 'ArrowLeft') field.adjustXmm -= step;
+      if (event.key === 'ArrowRight') field.adjustXmm += step;
+      if (event.key === 'ArrowUp') field.adjustYmm -= step;
+      if (event.key === 'ArrowDown') field.adjustYmm += step;
+      field.adjustXmm = Math.min(20, Math.max(-20, Number(field.adjustXmm.toFixed(1))));
+      field.adjustYmm = Math.min(20, Math.max(-20, Number(field.adjustYmm.toFixed(1))));
+      event.preventDefault();
+      refreshCalibrationControls();
+      refreshPreviewLayout();
+    });
+    popup.document.getElementById('saveCalibration').addEventListener('click', () => {
+      try {
+        printLayout = readCalibrationInputs();
+        localStorage.setItem(PRESCRIPTION_PRINT_LAYOUT_KEY, JSON.stringify(printLayout));
+        if (activeProfileName) {
+          const profiles = readPrescriptionPrintProfiles();
+          profiles[activeProfileName] = printLayout;
+          localStorage.setItem(PRESCRIPTION_PRINT_PROFILES_KEY, JSON.stringify(profiles));
+        }
+        refreshPreviewLayout();
+        refreshCalibrationControls();
+        showToast('Prescription print calibration saved.');
+      } catch (error) {
+        warning.hidden = false;
+        warning.textContent = error.message || 'The print calibration values are invalid.';
+      }
+    });
+    popup.document.getElementById('savePrintProfile').addEventListener('click', () => {
+      try {
+        const name = profileNameInput.value.trim();
+        if (!name) throw new Error('Enter a printer profile name before saving.');
+        printLayout = readCalibrationInputs();
+        const profiles = readPrescriptionPrintProfiles();
+        profiles[name] = printLayout;
+        localStorage.setItem(PRESCRIPTION_PRINT_PROFILES_KEY, JSON.stringify(profiles));
+        localStorage.setItem(PRESCRIPTION_PRINT_LAYOUT_KEY, JSON.stringify(printLayout));
+        activeProfileName = name;
+        localStorage.setItem(PRESCRIPTION_ACTIVE_PROFILE_KEY, activeProfileName);
+        refreshPreviewLayout();
+        refreshCalibrationControls();
+        showToast(`Printer profile "${name}" saved.`);
+      } catch (error) {
+        warning.hidden = false;
+        warning.textContent = error.message || 'Unable to save the printer profile.';
+      }
+    });
+    printProfileSelect.addEventListener('change', () => {
+      activeProfileName = printProfileSelect.value;
+      if (activeProfileName) {
+        const profile = readPrescriptionPrintProfiles()[activeProfileName];
+        if (!profile) {
+          warning.hidden = false;
+          warning.textContent = 'The selected printer profile could not be found.';
+          return;
+        }
+        try {
+          printLayout = validatePrescriptionPrintLayout(profile);
+          localStorage.setItem(PRESCRIPTION_ACTIVE_PROFILE_KEY, activeProfileName);
+        } catch (error) {
+          warning.hidden = false;
+          warning.textContent = error.message || 'The selected printer profile is invalid.';
+          return;
+        }
+      } else {
+        localStorage.removeItem(PRESCRIPTION_ACTIVE_PROFILE_KEY);
+        printLayout = readPrescriptionPrintLayout();
+      }
+      refreshCalibrationControls();
+      refreshPreviewLayout();
+    });
+    popup.document.getElementById('resetCalibration').addEventListener('click', () => {
+      printLayout = cloneDefaultPrescriptionPrintLayout();
+      activeProfileName = '';
+      localStorage.removeItem(PRESCRIPTION_PRINT_LAYOUT_KEY);
+      localStorage.removeItem(PRESCRIPTION_ACTIVE_PROFILE_KEY);
+      selectedFieldId = '';
+      refreshCalibrationControls();
+      refreshPreviewLayout();
+      showToast('Prescription calibration reset to the 215 x 275 mm defaults.');
+    });
+    popup.document.getElementById('testPrintPrescription').addEventListener('click', () => {
+      try {
+        printLayout = readCalibrationInputs();
+        previewRoot.innerHTML = testPageMarkup;
+        applyPrescriptionPrintLayout(previewRoot, printLayout);
+        const testPagination = paginatePrescriptionPrintDocument(previewRoot, printLayout);
+        if (testPagination.fatal || testPagination.overflow) {
+          updateOverflowWarning(testPagination);
+          return;
+        }
+        updateOverflowWarning(testPagination);
+        popup.addEventListener('afterprint', () => {
+          refreshCalibrationControls();
+          refreshPreviewLayout();
+        }, { once: true });
+        popup.print();
+      } catch (error) {
+        warning.hidden = false;
+        warning.textContent = error.message || 'Unable to generate a calibration test print.';
+      }
+    });
+    printButton.addEventListener('click', () => {
+      try {
+        printLayout = readCalibrationInputs();
+        refreshPreviewLayout();
+      } catch (error) {
+        warning.hidden = false;
+        warning.textContent = error.message || 'The prescription print calibration is invalid.';
+        return;
+      }
+      if (pagination.fatal || (pagination.overflow && !approval.checked)) return;
+      popup.print();
+    });
+    if (autoPrint) popup.setTimeout(() => printButton.click(), 250);
   }
 
   function openPrescriptionPrint(patientId, consultationId, versionId, autoPrint = false) {
@@ -8482,7 +10018,7 @@
       showToast('Prescription history could not be found. Refresh and retry.');
       return;
     }
-    openPrescriptionDocument(patient, found.record, found.version, autoPrint);
+    openPrescriptionDocument(patient, found.record, found.version, { autoPrint });
   }
 
   function downloadPrescriptionPdf(patientId, consultationId, versionId) {
@@ -8492,7 +10028,7 @@
       showToast('Prescription history could not be found. Refresh and retry.');
       return;
     }
-    openPrescriptionDocument(patient, found.record, found.version, true);
+    openPrescriptionDocument(patient, found.record, found.version, { download: true });
   }
 
   function normalizeApiExternalMedicalRecord(item) {
@@ -8533,7 +10069,7 @@
       followUpInstructions: record.followUpInstructions || '',
       referral: record.referralDetails ? { notes: record.referralDetails } : null,
     };
-    openPrescriptionDocument(patient, record, version, true);
+    openPrescriptionDocument(patient, record, version, { autoPrint: true });
   }
 
   function getPatientRecords(patientId) {
@@ -9504,6 +11040,15 @@
     const nav = document.getElementById('doctorWorkspaceNav');
     nav?.classList.toggle('hidden', !canAccessDoctorWorkspace());
     if (WORKSPACE_MODE === 'front-office') return;
+    const user = getStoredApiUser();
+    const clinicianName = user?.name
+      || user?.fullName
+      || [user?.firstName, user?.lastName].filter(Boolean).join(' ')
+      || (user?.email ? user.email.split('@')[0].replace(/[._-]+/g, ' ') : '')
+      || data.settings.practitioner
+      || 'Doctor account';
+    const clinicianNameElement = document.getElementById('doctorWorkspaceClinicianName');
+    if (clinicianNameElement) clinicianNameElement.textContent = clinicianName;
     const entries = getDoctorQueueEntries();
     const activeEntry = entries.find((item) => item.id === activeDoctorQueueTokenId);
     const nextPatient = entries.find((item) => item.status === 'WAITING')
@@ -9543,12 +11088,28 @@
           ? 'doctor-queue-progress'
           : '';
       const priority = item.priority === 'EMERGENCY' ? 'Emergency' : item.priority === 'URGENT' ? 'Urgent' : 'Normal';
+      const priorityClass = item.priority === 'EMERGENCY'
+        ? 'emergency'
+        : item.priority === 'URGENT' ? 'urgent' : 'routine';
       const patientAgeLabel = patient ? patientAge(patient) : '—';
       const registrationTime = formatTime(String(item.patientRegisteredAt || patient?.createdAt || '').slice(11, 16));
       const assignmentTime = formatTime(String(item.assignmentAt || '').slice(11, 16));
+      const assignmentTimestamp = Date.parse(item.assignmentAt || '');
+      const waitMinutes = Number.isFinite(assignmentTimestamp)
+        ? Math.max(0, Math.floor((Date.now() - assignmentTimestamp) / 60000))
+        : null;
+      const waitLabel = ['WAITING', 'CALLED'].includes(item.status)
+        ? waitMinutes === null
+          ? 'Wait time unavailable'
+          : waitMinutes < 1
+            ? 'In queue · less than 1 min'
+            : waitMinutes < 60
+              ? `In queue · ${waitMinutes} min`
+              : `In queue · ${Math.floor(waitMinutes / 60)}h ${waitMinutes % 60}m`
+        : '';
       return `<button type="button" class="doctor-queue-item ${activeDoctorQueueTokenId === item.id ? 'active' : ''}" data-doctor-select-token="${escapeHtml(item.id)}" aria-pressed="${activeDoctorQueueTokenId === item.id}">
         <span class="doctor-queue-avatar">${escapeHtml(initials(name))}<small>${escapeHtml(`${item.priority === 'EMERGENCY' ? 'E' : item.priority === 'URGENT' ? 'U' : 'T'}${item.tokenNumber}`)}</small></span>
-        <span class="doctor-queue-person"><b>${escapeHtml(name)}</b><small>${escapeHtml(patient?.code || item.patientCode || '')} · ${escapeHtml(patientAgeLabel)} / ${escapeHtml(patient?.gender || item.patientGender || 'Not recorded')}</small><small>Reg ${escapeHtml(registrationTime)} · Assigned ${escapeHtml(assignmentTime)} · ${escapeHtml(item.patientType === 'NEW' ? 'New' : 'Existing')} · ${escapeHtml(priority)}</small></span>
+        <span class="doctor-queue-person"><b>${escapeHtml(name)}</b><small>${escapeHtml(patient?.code || item.patientCode || '')} · ${escapeHtml(patientAgeLabel)} / ${escapeHtml(patient?.gender || item.patientGender || 'Not recorded')}</small><small>Reg ${escapeHtml(registrationTime)} · Assigned ${escapeHtml(assignmentTime)} · ${escapeHtml(item.patientType === 'NEW' ? 'New' : 'Existing')}</small><small class="doctor-queue-priority ${priorityClass}">${escapeHtml(priority)} priority</small>${waitLabel ? `<small class="doctor-queue-wait">${escapeHtml(waitLabel)}</small>` : ''}</span>
         <span class="doctor-queue-status ${statusClass}">${escapeHtml(status)}</span>
       </button>`;
     }).join('');
@@ -9565,9 +11126,11 @@
 
     const patient = patientById(selected.patientId);
     if (!patient) {
-      placeholder.classList.remove('hidden');
-      patientHost.classList.add('hidden');
-      patientHost.replaceChildren();
+      placeholder.classList.add('hidden');
+      patientHost.classList.remove('hidden');
+      patientHost.innerHTML = doctorChartLoadingTokenId === selected.id
+        ? `<section class="doctor-record-card" role="status"><h2>Loading ${escapeHtml(selected.patientName || 'patient')}…</h2><p class="muted">Opening the patient chart and visit history.</p></section>`
+        : `<section class="doctor-record-card" role="alert"><h2>Patient chart could not be loaded</h2><p class="muted">${escapeHtml(doctorChartLoadError || 'Patient details are missing from the clinic data.')}</p><button type="button" class="button button-primary button-small" data-doctor-retry-token="${escapeHtml(selected.id)}">Retry loading chart</button></section>`;
       return;
     }
     const records = getPatientRecords(patient.id);
@@ -9589,7 +11152,7 @@
       ? '—'
       : `${vitals.weightEnteredValue ?? formatVitalNumber(vitals.weightKg)} ${vitals.weightEnteredUnit === 'POUNDS' ? 'lb' : 'kg'}${vitals.weightEnteredUnit === 'POUNDS' ? ` (${formatVitalNumber(vitals.weightKg)} kg)` : ''}`;
     const vitalRecordedAt = vitals.recordedAt || selected.assignmentAt || selected.queueDate;
-    const allergy = patient.allergies || patient.notes || '';
+    const allergy = String(patient.allergies || patient.notes || '').trim();
     const structuredConditions = (activeDoctorPatientHistory?.medicalConditions || [])
       .map((item) => item.condition || item.name)
       .filter(Boolean);
@@ -9600,6 +11163,36 @@
     const conditions = structuredConditions.length
       ? structuredConditions.join(', ')
       : patient.medicalHistory || 'Not recorded';
+    const nurseIntake = (data.patientIntakes || []).find((item) => item.queueTokenId === selected.id);
+    const intakeAllergyStatus = String(nurseIntake?.allergyStatus || 'NOT_CONFIRMED').toUpperCase();
+    const intakeAllergyDetails = String(nurseIntake?.allergyDetails || '').trim();
+    const allergySummary = allergy
+      ? `Recorded: ${allergy} · verify with patient`
+      : intakeAllergyStatus === 'HAS_ALLERGIES'
+        ? `Nurse intake reports allergies${intakeAllergyDetails ? `: ${intakeAllergyDetails}` : ', but details are missing'} · verify with patient`
+        : intakeAllergyStatus === 'CONFIRMED_NONE'
+          ? 'Nurse intake recorded no known allergies · confirm with patient'
+          : 'Not confirmed · verify with patient before prescribing';
+    const allergySummaryClass = allergy || intakeAllergyStatus === 'HAS_ALLERGIES'
+      ? 'known'
+      : intakeAllergyStatus === 'CONFIRMED_NONE' ? 'confirmed-none' : 'unconfirmed';
+    const currentMedicationSummary = patient.currentMedications || nurseIntake?.medicationNotes || 'Not recorded';
+    const medicationReviewSummary = nurseIntake
+      ? nurseIntake.medicationsReviewed ? 'Reviewed during nurse intake' : 'Nurse review not confirmed'
+      : 'No nurse medication review recorded';
+    const queueWaitStartedAt = Date.parse(selected.assignmentAt || '');
+    const queueWaitMinutes = Number.isFinite(queueWaitStartedAt)
+      ? Math.max(0, Math.floor((Date.now() - queueWaitStartedAt) / 60000))
+      : null;
+    const queueWaitLabel = ['WAITING', 'CALLED'].includes(selected.status)
+      ? queueWaitMinutes === null
+        ? 'Wait time unavailable'
+        : queueWaitMinutes < 1
+          ? 'In queue · less than 1 min'
+          : queueWaitMinutes < 60
+            ? `In queue · ${queueWaitMinutes} min`
+            : `In queue · ${Math.floor(queueWaitMinutes / 60)}h ${queueWaitMinutes % 60}m`
+      : selected.status === 'IN_CONSULTATION' ? 'In consultation' : '';
     const registrationPanel = `<section class="doctor-record-card doctor-registration-card"><h3>Front office registration &amp; assignment</h3><dl>
       ${[['Patient ID', patient.code || 'Not recorded'], ['Patient name', patient.name], ['Date of birth', patient.dob ? formatDate(patient.dob) : 'Not recorded'], ['Age / gender', `${patientAge(patient)} / ${patient.gender || 'Not recorded'}`], ['Blood group', patient.bloodGroup || 'Not recorded'], ['Mobile', patient.phone || 'Not recorded'], ['Email', patient.email || 'Not recorded'], ['Address', [patient.address, patient.city, patient.state, patient.postalCode].filter(Boolean).join(', ') || 'Not recorded'], ['Emergency contact', [patient.emergencyContactName, patient.emergencyContactRelationship, patient.emergencyPhone].filter(Boolean).join(' · ') || patient.emergencyContact || 'Not recorded'], ['Occupation / marital status', [patient.occupation, patient.maritalStatus].filter(Boolean).join(' · ') || 'Not recorded'], ['Preferred language', patient.preferredLanguage || 'Not recorded'], ['Insurance', [patient.insuranceProvider, patient.insuranceNumber].filter(Boolean).join(' · ') || 'Not recorded'], ['Registered at', formatDateTime(patient.createdAt || selected.patientRegisteredAt)], ['Registered by', patient.registeredBy || selected.patientRegisteredBy || 'Not recorded'], ['Patient type', selected.patientType === 'NEW' ? 'New patient' : 'Existing patient'], ['Assigned doctor', selected.doctor || 'Not recorded'], ['Department / specialization', selected.department || 'Not recorded'], ['Assigned at', formatDateTime(selected.assignmentAt)], ['Assigned by', selected.assignedBy || 'Not recorded'], ['Appointment date / time', selected.appointmentStartsAt ? formatDateTime(selected.appointmentStartsAt) : 'Walk-in check-in'], ['Priority / status', `${selected.priority} / ${selected.status.replace(/_/g, ' ').toLowerCase()}`]].map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${recordText(value)}</dd></div>`).join('')}
     </dl></section>`;
@@ -9608,13 +11201,12 @@
       : selected.status === 'CALLED'
         ? `<button type="button" class="button button-primary" data-start-queue-consultation="${escapeHtml(selected.id)}" ${canWriteConsultationPrescriptions() ? '' : 'disabled title="Sign in with a doctor account to start consultations"'}>Start consultation</button>${canWriteConsultationPrescriptions() ? `<button type="button" class="button button-light" data-queue-status="${escapeHtml(selected.id)}" data-status="NO_SHOW">Mark no-show</button>` : ''}`
         : selected.status === 'IN_CONSULTATION'
-          ? `<button type="button" class="button button-primary" data-doctor-continue-consultation="${escapeHtml(selected.id)}">Continue consultation</button><button type="button" class="button button-light" data-doctor-complete-token="${escapeHtml(selected.id)}">Complete visit</button>`
+          ? `<button type="button" class="button button-primary" data-doctor-continue-consultation="${escapeHtml(selected.id)}" ${canWriteConsultationPrescriptions() ? '' : 'disabled title="Sign in with a doctor account to continue the consultation"'}>Continue consultation</button><button type="button" class="button button-light" data-doctor-complete-token="${escapeHtml(selected.id)}">Complete visit</button>`
           : '';
     const consultationAction = selected.status === 'COMPLETED'
-      ? `<button type="button" class="button button-primary button-small" data-doctor-new-visit="${escapeHtml(patient.id)}" ${canManagePatientData() ? 'title="Create a new visit before starting another consultation"' : 'disabled title="Ask reception to check in a new visit"'}>＋ New consultation</button>`
-      : `<button type="button" class="button button-primary button-small" data-doctor-open-consultation="${escapeHtml(selected.id)}" ${!['CALLED', 'IN_CONSULTATION'].includes(selected.status) || !canWriteConsultationPrescriptions() ? 'disabled title="Call the patient before starting the consultation"' : ''}>＋ New consultation</button>`;
+      ? `<button type="button" class="button button-primary button-small" data-doctor-new-visit="${escapeHtml(patient.id)}" ${canManagePatientData() ? 'title="Register a new visit before another consultation"' : 'disabled title="Ask reception to register a new visit"'}>＋ Register next visit</button>`
+      : '';
 
-    const nurseIntake = (data.patientIntakes || []).find((item) => item.queueTokenId === selected.id);
     const handoffDetails = nurseIntake
       ? `<section class="doctor-record-card" id="nurseHandoffDetails"><div class="doctor-record-card-heading"><h3>Nurse intake handoff</h3><span class="status-pill">${escapeHtml(nurseIntake.status || 'Draft')}</span></div><dl>
           ${[['Chief complaint', nurseIntake.chiefComplaint], ['Symptoms', nurseIntake.symptoms], ['Onset / duration', nurseIntake.onset], ['Allergy status', `${nurseIntake.allergyStatus || 'NOT_CONFIRMED'}${nurseIntake.allergyDetails ? ` · ${nurseIntake.allergyDetails}` : ''}`], ['Medication review', nurseIntake.medicationsReviewed ? nurseIntake.medicationNotes || 'Reviewed' : 'Not reviewed'], ['Vitals', [nurseIntake.bloodPressure ? `BP ${nurseIntake.bloodPressure}` : '', nurseIntake.temperatureC != null ? `Temp ${nurseIntake.temperatureC} °C` : '', nurseIntake.pulseBpm != null ? `Pulse ${nurseIntake.pulseBpm}` : '', nurseIntake.spo2Percent != null ? `SpO₂ ${nurseIntake.spo2Percent}%` : '', nurseIntake.weightKg != null ? `Weight ${nurseIntake.weightKg} kg` : '', nurseIntake.heightCm != null ? `Height ${nurseIntake.heightCm} cm` : ''].filter(Boolean).join(' · ')], ['Nurse notes', nurseIntake.nurseNotes]].filter(([, value]) => value).map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${recordText(value)}</dd></div>`).join('')}
@@ -9661,12 +11253,22 @@
         ${patientAvatarMarkup(patient, 'doctor-patient-avatar')}
         <div class="doctor-patient-identity"><h2>${escapeHtml(patient.name)} <span class="doctor-token-badge">${escapeHtml(`${selected.priority === 'EMERGENCY' ? 'E' : selected.priority === 'URGENT' ? 'U' : 'T'}${selected.tokenNumber}`)}</span></h2>
           <p>${escapeHtml(patient.code)} · ${escapeHtml(patientAge(patient))} · ${escapeHtml(patient.gender || 'Not recorded')} · ${escapeHtml(patient.bloodGroup || 'Blood group not recorded')}</p>
-          <small>${escapeHtml(selected.reason || 'Walk-in · chief complaint not recorded')} · ${escapeHtml(selected.patientType === 'NEW' ? 'New patient' : 'Existing patient')} · ${escapeHtml(selected.department || 'Department not recorded')}</small>
+          <small>${escapeHtml(selected.reason || 'Walk-in · chief complaint not recorded')} · ${escapeHtml(selected.patientType === 'NEW' ? 'New patient' : 'Existing patient')} · ${escapeHtml(selected.department || 'Department not recorded')}${queueWaitLabel ? ` · ${escapeHtml(queueWaitLabel)}` : ''}</small>
         </div>
         <div class="doctor-patient-contact"><a href="${patient.phone ? `tel:${escapeHtml(patient.phone)}` : '#'}">${escapeHtml(patient.phone || 'Mobile not recorded')}</a><span>${escapeHtml(selected.doctor || selected.doctorName || 'Assigned doctor')}</span></div>
         <div class="doctor-patient-actions">${statusAction}<button type="button" class="button button-light" data-doctor-open-vitals="${escapeHtml(patient.id)}">Update vitals</button><button type="button" class="action-button" data-doctor-open-profile="${escapeHtml(patient.id)}">Patient profile</button></div>
       </header>
-      ${allergy ? `<div class="doctor-allergy-banner"><b>Allergies:</b> ${recordText(allergy)}</div>` : '<div class="doctor-allergy-banner doctor-allergy-unrecorded">Allergy status has not been recorded.</div>'}
+      <section class="doctor-safety-summary" aria-label="Patient safety summary">
+        <article class="doctor-safety-item doctor-safety-allergy ${allergySummaryClass}">
+          <b>Allergy status</b><span>${recordText(allergySummary)}</span>
+        </article>
+        <article class="doctor-safety-item">
+          <b>Current medicines</b><span>${recordText(currentMedicationSummary)}</span><small>${recordText(medicationReviewSummary)}</small>
+        </article>
+        <article class="doctor-safety-item">
+          <b>Known conditions</b><span>${recordText(conditions)}</span>
+        </article>
+      </section>
       <div class="doctor-vitals-strip">${[
         ['BP', bp, 'mmHg', 'bloodPressure'],
         ['Pulse', vitals.pulseBpm != null ? `${vitals.pulseBpm} bpm` : '—', '', 'pulseBpm'],
@@ -10027,6 +11629,8 @@
     const entry = getDoctorQueueEntries().find((item) => item.id === queueTokenId);
     if (!entry) return;
     activeDoctorQueueTokenId = entry.id;
+    doctorChartLoadingTokenId = entry.id;
+    doctorChartLoadError = '';
     activeDoctorWorkspaceTab = 'overview';
     activeDoctorPatientHistory = null;
     activeDoctorVitals = [];
@@ -10035,41 +11639,85 @@
       activeDoctorVitals = data.patientVitals
         .filter((record) => record.patientId === entry.patientId)
         .map(normalizePatientVitalsRecord);
+      doctorChartLoadingTokenId = '';
+      doctorChartLoadError = patientById(entry.patientId)
+        ? ''
+        : 'Connect to the clinic API and refresh the queue to load this patient.';
       renderDoctorWorkspace();
       return;
     }
     renderDoctorWorkspace();
     try {
-      const [patientResult, records, history, vitals, externalRecords, intake] = await Promise.all([
-        apiRequest(`/patients/${encodeURIComponent(entry.patientId)}`),
+      const patientResult = await apiRequest(`/patients/${encodeURIComponent(entry.patientId)}`);
+      const patient = normalizeApiPatient(patientResult);
+      if (!patient.id || patient.id !== entry.patientId) {
+        throw new Error('The clinic API returned a patient that does not match this queue entry.');
+      }
+      data.patients = data.patients.some((item) => item.id === patient.id)
+        ? data.patients.map((item) => item.id === patient.id ? { ...item, ...patient } : item)
+        : [...data.patients, patient];
+      if (doctorChartLoadingTokenId === entry.id) doctorChartLoadingTokenId = '';
+      if (activeDoctorQueueTokenId === entry.id) renderDoctorWorkspace();
+
+      const detailResults = await Promise.allSettled([
         apiRequest(`/patients/${encodeURIComponent(entry.patientId)}/records`),
         apiRequest(`/patients/${encodeURIComponent(entry.patientId)}/history`),
         apiRequest(`/patients/${encodeURIComponent(entry.patientId)}/vitals`),
         apiRequest(`/patients/${encodeURIComponent(entry.patientId)}/external-records`),
         apiRequest(`/nursing/queue/${encodeURIComponent(entry.id)}/intake`),
       ]);
-      if (!Array.isArray(records) || !Array.isArray(vitals)) {
-        throw new Error('The clinic API returned an invalid doctor patient record.');
+      const detailWarnings = [];
+      const [recordsResult, historyResult, vitalsResult, externalRecordsResult, intakeResult] = detailResults;
+      if (recordsResult.status === 'fulfilled' && Array.isArray(recordsResult.value)) {
+        data.patientRecords = data.patientRecords.filter((record) => record.patientId !== patient.id)
+          .concat(recordsResult.value.map((record) => normalizeApiEncounter({ ...record, patientId: patient.id })));
+      } else {
+        detailWarnings.push('visit history');
       }
-      if (!Array.isArray(externalRecords)) {
-        throw new Error('The clinic API returned an invalid outside-provider history.');
+      if (
+        historyResult.status === 'fulfilled'
+        && historyResult.value
+        && Array.isArray(historyResult.value.medicalConditions)
+        && Array.isArray(historyResult.value.familyHistoryMembers)
+      ) {
+        if (activeDoctorQueueTokenId === entry.id) activeDoctorPatientHistory = historyResult.value;
+      } else {
+        detailWarnings.push('medical history');
       }
-      if (!history || !Array.isArray(history.medicalConditions) || !Array.isArray(history.familyHistoryMembers)) {
-        throw new Error('The clinic API returned an invalid doctor patient history.');
+      if (vitalsResult.status === 'fulfilled' && Array.isArray(vitalsResult.value)) {
+        if (activeDoctorQueueTokenId === entry.id) {
+          activeDoctorVitals = vitalsResult.value.map(normalizePatientVitalsRecord);
+        }
+      } else {
+        detailWarnings.push('vitals');
       }
-      const patient = normalizeApiPatient(patientResult);
-      data.patients = data.patients.map((item) => item.id === patient.id ? { ...item, ...patient } : item);
-      data.patientRecords = data.patientRecords.filter((record) => record.patientId !== patient.id)
-        .concat(records.map((record) => normalizeApiEncounter({ ...record, patientId: patient.id })));
-      data.externalMedicalRecords = data.externalMedicalRecords.filter((record) => record.patientId !== patient.id)
-        .concat(externalRecords.map((record) => normalizeApiExternalMedicalRecord({ ...record, patientId: patient.id })));
-      data.patientIntakes = data.patientIntakes.filter((record) => record.queueTokenId !== entry.id);
-      if (intake) data.patientIntakes.push({ ...intake, patientId: patient.id, queueTokenId: entry.id });
-      activeDoctorPatientHistory = history;
-      activeDoctorVitals = vitals.map(normalizePatientVitalsRecord);
-      renderDoctorWorkspace();
+      if (externalRecordsResult.status === 'fulfilled' && Array.isArray(externalRecordsResult.value)) {
+        data.externalMedicalRecords = data.externalMedicalRecords.filter((record) => record.patientId !== patient.id)
+          .concat(externalRecordsResult.value.map((record) => normalizeApiExternalMedicalRecord({ ...record, patientId: patient.id })));
+      } else {
+        detailWarnings.push('outside-provider history');
+      }
+      if (intakeResult.status === 'fulfilled') {
+        data.patientIntakes = data.patientIntakes.filter((record) => record.queueTokenId !== entry.id);
+        if (intakeResult.value) {
+          data.patientIntakes.push({ ...intakeResult.value, patientId: patient.id, queueTokenId: entry.id });
+        }
+      } else {
+        detailWarnings.push('nurse handoff');
+      }
+      if (activeDoctorQueueTokenId === entry.id) renderDoctorWorkspace();
+      if (detailWarnings.length) {
+        const warning = `Patient opened, but ${detailWarnings.join(', ')} could not be loaded.`;
+        console.warn(warning, detailResults);
+        showToast(warning);
+      }
     } catch (error) {
       console.error('Unable to load doctor patient chart.', error);
+      if (activeDoctorQueueTokenId === entry.id) {
+        doctorChartLoadingTokenId = '';
+        doctorChartLoadError = error.message || 'Unable to load doctor patient chart.';
+        renderDoctorWorkspace();
+      }
       showToast(error.message || 'Unable to load doctor patient chart.');
     }
   }
@@ -10157,6 +11805,9 @@
     if (!queueEntry) {
       showToast('Queue entry not found. Refresh the queue and retry.');
       return;
+    }
+    if (status === 'COMPLETED' && hasStoredConsultationDraft(queueEntry.patientId, queueEntry.encounterId)) {
+      throw new Error('A saved consultation draft must be restored and saved, or explicitly discarded, before completing this visit.');
     }
     if (isApiConnected()) {
       await apiRequest(`/appointments/queue/${encodeURIComponent(queueTokenId)}/status`, {
@@ -10274,6 +11925,9 @@
 
   function renderMedicines() {
     const doctorReadOnly = WORKSPACE_MODE === 'doctor';
+    const canEditStock = !doctorReadOnly && (
+      !isApiConnected() || staffHasPermission('medicine_stock', 'manage')
+    );
     const canImportRateList = !getStoredApiToken() || getEffectiveApiRoles().some((role) =>
       ['SUPER_ADMIN', 'CLINIC_OWNER', 'CLINIC_ADMIN', 'PHARMACIST'].includes(role)
     );
@@ -10312,12 +11966,138 @@
       const status = medicineStatus(medicine);
       const className = status === 'In stock' ? '' : status === 'Low stock' ? 'low' : 'expired';
       const actions = doctorReadOnly ? '' : `<span class="row-actions"><button class="action-button" data-stock-medicine="${escapeHtml(medicine.id)}" data-stock-delta="1">＋ Stock</button><button class="action-button" data-edit-medicine="${escapeHtml(medicine.id)}">Edit</button><button class="action-button" data-medicine-history="${escapeHtml(medicine.id)}">History</button></span>`;
-      return `<tr><td><span class="patient-cell"><span class="medicine-icon">✚</span><span><b>${escapeHtml(medicine.name)}</b><small>${escapeHtml([medicine.brand, medicine.productSize, medicine.category || 'Uncategorized'].filter(Boolean).join(' · '))}</small></span></span></td><td>${escapeHtml(medicine.category || '—')}</td><td>${escapeHtml(medicine.batch || '—')}<br><small>${escapeHtml(formatDate(medicine.expiry))}</small></td><td><b>${Number(medicine.quantity)}</b> units</td><td>${doctorReadOnly ? '—' : `${Number(medicine.reorder)} units`}</td><td>${doctorReadOnly ? '—' : money(medicine.price)}</td><td><span class="status-pill ${className}">${escapeHtml(status)}</span></td><td>${actions}</td></tr>`;
+      const quantityCell = canEditStock
+        ? `<input class="medicine-stock-input" type="number" min="0" step="1" value="${Number(medicine.quantity)}" aria-label="Stock quantity for ${escapeHtml(medicine.name)}" data-edit-stock-medicine="${escapeHtml(medicine.id)}" /><small>units</small>`
+        : `<b>${Number(medicine.quantity)}</b> units`;
+      return `<tr><td><span class="patient-cell"><span class="medicine-icon">✚</span><span><b>${escapeHtml(medicine.name)}</b><small>${escapeHtml([medicine.brand, medicine.productSize, medicine.category || 'Uncategorized'].filter(Boolean).join(' · '))}</small></span></span></td><td>${escapeHtml(medicine.category || '—')}</td><td>${escapeHtml(medicine.batch || '—')}<br><small>${escapeHtml(formatDate(medicine.expiry))}</small></td><td>${quantityCell}</td><td>${doctorReadOnly ? '—' : `${Number(medicine.reorder)} units`}</td><td>${doctorReadOnly ? '—' : money(medicine.price)}</td><td><span class="status-pill ${className}">${escapeHtml(status)}</span></td><td>${actions}</td></tr>`;
     }).join('');
   }
 
+  function pharmacyPrescriptionRowKey(row) {
+    return `${row.record.id}:${row.version?.id || 'legacy'}`;
+  }
+
+  function pharmacyPrescriptionItems(row) {
+    return row.legacyItems.length ? row.legacyItems : row.medications;
+  }
+
+  function pendingPharmacyPrescriptionQuantity(row, item) {
+    const quantity = Number(item.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1) return null;
+    const fulfilled = row.version
+      ? getPrescriptionMedicationFulfilledQuantity(item)
+      : Math.max(
+        Number(item.billedQuantity || 0),
+        item.medicineId
+          ? billedEncounterMedicineQuantity(row.patientId, row.record.id, item.medicineId)
+          : 0,
+      );
+    return Math.max(0, quantity - fulfilled);
+  }
+
+  function getPharmacyPrescriptionQueueRows() {
+    return getPrescriptionListRows().filter((row) => {
+      const latestVersion = row.record.prescriptionVersions?.[0];
+      if (row.version ? row.version.id !== latestVersion?.id : Boolean(latestVersion)) return false;
+      return pharmacyPrescriptionItems(row).some((item) => {
+        const remaining = pendingPharmacyPrescriptionQuantity(row, item);
+        return remaining === null || remaining > 0;
+      });
+    });
+  }
+
+  function renderPharmacyPrescriptionQueue() {
+    const body = document.getElementById('pharmacyPrescriptionQueueRows');
+    const empty = document.getElementById('pharmacyPrescriptionQueueEmpty');
+    const status = document.getElementById('pharmacyPrescriptionQueueStatus');
+    if (!body || !empty || !status) return;
+    const rows = getPharmacyPrescriptionQueueRows();
+    body.innerHTML = rows.map((row) => {
+      const sourceItems = pharmacyPrescriptionItems(row);
+      const availability = buildPharmacyPosItems(row);
+      const queueToken = (data.queueTokens || []).find((entry) => entry.encounterId === row.record.id)
+        || (data.queueTokens || []).find((entry) => entry.patientId === row.patientId);
+      const token = queueToken?.tokenNumber ? `#${queueToken.tokenNumber}` : '—';
+      const medicineCount = sourceItems.filter((item) => item.section !== 'INJECTION').length;
+      const injectionCount = sourceItems.filter((item) => item.section === 'INJECTION').length;
+      const readyCount = availability.prescriptionRows.filter((item) => item.canBill).length;
+      const attentionCount = availability.prescriptionRows.length - readyCount;
+      const availabilityLabel = attentionCount
+        ? `${readyCount} ready · ${attentionCount} require attention`
+        : 'Ready for billing';
+      return `<tr>
+        <td>${escapeHtml(token)}</td>
+        <td><b>${escapeHtml(row.patient.name)}</b><small>${escapeHtml(row.patient.code || row.patient.phone || '')}</small></td>
+        <td>${escapeHtml(formatDate(row.date))}<small>${row.version ? `Rx revision ${escapeHtml(String(row.version.revision))}` : 'Legacy prescription'}</small></td>
+        <td>${escapeHtml(row.doctor)}</td>
+        <td>${medicineCount} medicine${medicineCount === 1 ? '' : 's'} · ${injectionCount} injection${injectionCount === 1 ? '' : 's'}</td>
+        <td>${escapeHtml(availabilityLabel)}</td>
+        <td><button type="button" class="action-button" data-pharmacy-load-prescription="${escapeHtml(pharmacyPrescriptionRowKey(row))}">Load prescription</button></td>
+      </tr>`;
+    }).join('');
+    empty.classList.toggle('hidden', rows.length > 0);
+    status.textContent = rows.length
+      ? `${rows.length} finalized prescription${rows.length === 1 ? '' : 's'} with remaining items.`
+      : 'No finalized prescriptions are awaiting pharmacy.';
+  }
+
+  async function refreshPharmacyPrescriptionQueue() {
+    const requestId = ++pharmacyPrescriptionRefreshRequestId;
+    const status = document.getElementById('pharmacyPrescriptionQueueStatus');
+    const body = document.getElementById('pharmacyPrescriptionQueueRows');
+    if (status) status.textContent = 'Refreshing finalized prescriptions…';
+    if (body) body.innerHTML = '<tr><td colspan="7">Loading prescription queue…</td></tr>';
+    if (isApiConnected()) {
+      try {
+        const records = await apiRequest('/patients/prescriptions');
+        if (!Array.isArray(records)) throw new Error('The clinic API returned an invalid pharmacy prescription queue.');
+        if (requestId !== pharmacyPrescriptionRefreshRequestId) return;
+        const normalizedRecords = records.map((record) => normalizeApiEncounter(record));
+        const patients = new Map(data.patients.map((patient) => [patient.id, patient]));
+        records.forEach((record) => {
+          if (record.patient?.id) patients.set(record.patient.id, normalizeApiPatient(record.patient));
+        });
+        data.patients = [...patients.values()];
+        const loadedPatientIds = new Set(normalizedRecords.map((record) => record.patientId));
+        data.patientRecords = data.patientRecords.filter((record) => !loadedPatientIds.has(record.patientId))
+          .concat(normalizedRecords);
+      } catch (error) {
+        if (requestId !== pharmacyPrescriptionRefreshRequestId) return;
+        if (status) status.textContent = error.message || 'Unable to refresh the prescription queue.';
+        if (body) body.innerHTML = '';
+        console.error('Unable to refresh the pharmacy prescription queue.', error);
+        throw error;
+      }
+    }
+    if (requestId !== pharmacyPrescriptionRefreshRequestId) return;
+    renderPharmacyPrescriptionQueue();
+    renderPharmacyPos();
+  }
+
+  function applyPharmacyWorkspaceVisibility() {
+    const restricted = ['nurse', 'front-office'].includes(WORKSPACE_MODE);
+    const allowedTabs = restricted ? ['pos', 'inventory'] : null;
+    document.querySelectorAll('#pharmacy [data-pharmacy-tab]').forEach((button) => {
+      if (!button.classList.contains('pharmacy-tab')) return;
+      button.classList.toggle(
+        'hidden',
+        Boolean(allowedTabs && !allowedTabs.includes(button.dataset.pharmacyTab)),
+      );
+    });
+    if (restricted && !['pos', 'inventory'].includes(getPharmacyActiveTab())) {
+      setPharmacyTab('inventory');
+    }
+  }
+
+  function getPharmacyActiveTab() {
+    const active = document.querySelector('#pharmacy [data-pharmacy-tab].active');
+    return active?.dataset.pharmacyTab || '';
+  }
+
   function setPharmacyTab(tab) {
-    const activeTab = WORKSPACE_MODE === 'doctor' ? 'inventory' : tab;
+    const restricted = ['nurse', 'front-office'].includes(WORKSPACE_MODE);
+    if (restricted && !['pos', 'inventory'].includes(tab)) tab = 'inventory';
+    const activeTab = tab;
     const tabPanels = {
       dashboard: 'pharmacyDashboard',
       pos: 'pharmacyPos',
@@ -10343,16 +12123,31 @@
     if (activeTab === 'profit') renderPharmacyProfit();
     if (activeTab === 'orders') renderPharmacyOrders();
     if (activeTab === 'purchases') renderPharmacyPurchases();
-    if (activeTab === 'pos') renderPharmacyPos();
+    if (activeTab === 'pos') {
+      renderPharmacyPos();
+      if (isApiConnected()) {
+        void refreshPharmacyPrescriptionQueue().catch((error) => {
+          showToast(error.message || 'Unable to refresh the prescription queue.');
+        });
+      } else {
+        renderPharmacyPrescriptionQueue();
+      }
+    }
   }
 
   function resolvePharmacyPosPatient(query) {
     const value = String(query || '').trim().toLowerCase();
     if (!value) return null;
-    return data.patients.find((patient) =>
-      [patient.name, patient.code, patient.phone, `${patient.name} · ${patient.code}`]
+    const patient = data.patients.find((item) =>
+      [item.name, item.code, item.phone, `${item.name} · ${item.code}`]
         .some((candidate) => String(candidate || '').trim().toLowerCase() === value)
     ) || null;
+    if (patient) return patient;
+    const token = (data.queueTokens || []).find((entry) =>
+      [`${entry.tokenNumber}`, `token ${entry.tokenNumber}`, `#${entry.tokenNumber}`]
+        .some((candidate) => candidate.toLowerCase() === value)
+    );
+    return token ? patientById(token.patientId) : null;
   }
 
   function billedEncounterMedicineQuantity(patientId, encounterId, medicineId) {
@@ -10404,87 +12199,293 @@
     };
   }
 
-  function buildPharmacyPosItems(row) {
-    const sourceItems = row.legacyItems.length
-      ? row.legacyItems.map((item) => ({ ...item, name: item.medicineName || item.medicine?.name || 'Medicine' }))
-      : row.medications;
-    const skipped = [];
-    const items = sourceItems.map((item) => {
-      const name = item.brand || item.name || item.medicineName || 'Medicine';
-      const medicine = data.medicines.find((entry) => entry.id === item.medicineId)
-        || data.medicines.find((entry) => String(entry.name || '').trim().toLowerCase() === String(name).trim().toLowerCase());
-      const clinicService = !medicine && row.version
-        ? data.clinicServices.find((service) =>
-          service.active !== false &&
-          String(service.name || '').trim().toLowerCase() === String(item.name || item.medicineName || '').trim().toLowerCase())
-        : null;
-      if ((!medicine || medicine.active === false) && !clinicService) {
-        skipped.push(`${name} needs active inventory or a configured service price`);
-        return null;
-      }
-      if (medicine?.expiry && medicine.expiry < dateKey(today)) {
-        skipped.push(`${medicine.name} is expired`);
-        return null;
-      }
-      const prescribed = Math.max(1, Number(item.quantity) || 1);
-      const alreadyBilled = row.version
-        ? Math.max(
-          getPrescriptionMedicationFulfilledQuantity(item),
-          medicine ? billedEncounterMedicineQuantity(row.patientId, row.record.id, medicine.id) : 0,
-        )
-        : Number(item.billedQuantity || 0);
-      const remaining = Math.max(0, prescribed - alreadyBilled);
-      const available = clinicService
-        ? remaining
-        : Math.max(0, Number(medicine.quantity) || 0);
-      const quantity = Math.min(remaining, available);
-      if (quantity < 1) {
-        skipped.push(available < 1 ? `${medicine?.name || name} is out of stock` : `${medicine?.name || name} is already fully billed or administered`);
-        return null;
-      }
-      if (quantity < remaining) skipped.push(`${medicine?.name || name} quantity limited to ${quantity} available units`);
-      return {
-        ...(medicine ? { medicineId: medicine.id } : {}),
-        ...(clinicService ? { customServiceId: clinicService.id } : {}),
-        name: medicine?.name || item.name || item.medicineName || 'Medicine',
-        batch: medicine?.batch || '',
-        expiry: medicine?.expiry || '',
-        quantity,
-        maxQuantity: Math.min(remaining, available),
-        price: Number(medicine?.price ?? clinicService?.price) || 0,
-        ...(item.id && !row.version ? {
-          prescriptionItemId: item.id,
-          prescriptionDosage: item.dosage || '',
-          prescriptionFrequency: item.frequency || '',
-          prescriptionDurationDays: item.durationDays || '',
-          prescriptionInstructions: item.instructions || '',
-        } : {}),
-        ...(item.id && row.version ? { prescriptionMedicationId: item.id } : {}),
-      };
-    }).filter(Boolean);
-    return { items, skipped };
+  function pharmacyProductText(value) {
+    return String(value || '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
   }
 
-  function openPharmacyPosForPrescription(row) {
-    const { items, skipped } = buildPharmacyPosItems(row);
+  function pharmacyPrescriptionProductCandidates(item) {
+    const name = pharmacyProductText(item.name || item.medicineName || item.medicine?.name);
+    const strength = pharmacyProductText(item.strength || item.medicine?.productSize || item.productSize);
+    if (!name) return [];
+    return data.medicines.filter((medicine) =>
+      medicine.active !== false
+      && pharmacyProductText(medicine.name) === name
+      && pharmacyProductText(medicine.productSize) === strength
+    );
+  }
+
+  function pharmacyPrescriptionItemKey(row, item, index) {
+    return item.id || `${pharmacyPrescriptionRowKey(row)}:item:${index}`;
+  }
+
+  function pharmacyProductCategory(medicine, sourceItem, section) {
+    const inventoryCategory = String(medicine?.category || '').trim();
+    if (inventoryCategory) return inventoryCategory;
+    if (section === 'INJECTION') return 'Injection';
+    if (section === 'NEBULIZATION') return 'Nebulization';
+    const medicineForm = String(sourceItem?.medicineForm || '').trim();
+    return medicineForm || (section === 'TABLET' ? 'Tablet' : section || 'Other');
+  }
+
+  function pharmacyProductUsesBatchExpiry(medicine, sourceItem, section) {
+    const category = String(
+      medicine?.category || sourceItem?.medicineForm || (section === 'INJECTION' ? 'Injection' : section || ''),
+    ).trim().toLocaleLowerCase();
+    const nonTrackedCategories = [
+      'bandage',
+      'dressing',
+      'medical consumable',
+      'medical device',
+      'consumable',
+      'device',
+    ];
+    return !nonTrackedCategories.some((value) => category.includes(value));
+  }
+
+  function resolvePharmacyPosPrescriptionRows(row, previousRows = []) {
+    const previousByKey = new Map(previousRows.map((item) => [item.key, item]));
+    const sourceItems = pharmacyPrescriptionItems(row);
+    const reviewRows = sourceItems.map((sourceItem, index) => {
+      const key = pharmacyPrescriptionItemKey(row, sourceItem, index);
+      const previous = previousByKey.get(key);
+      const name = sourceItem.name || sourceItem.medicineName || sourceItem.medicine?.name || 'Unnamed prescription item';
+      const section = sourceItem.section || 'TABLET';
+      const strength = sourceItem.strength || sourceItem.medicine?.productSize || sourceItem.productSize || '';
+      const prescribedQuantity = Number(sourceItem.quantity);
+      const quantityConfirmed = Number.isInteger(prescribedQuantity) && prescribedQuantity > 0;
+      const sourceMedicineId = sourceItem.medicineId || sourceItem.medicine?.id || '';
+      const selectedMedicineId = previous?.selectedMedicineId || sourceMedicineId;
+      let medicine = data.medicines.find((entry) => entry.id === selectedMedicineId) || null;
+      const candidates = pharmacyPrescriptionProductCandidates(sourceItem);
+      if (!medicine && !sourceMedicineId && !row.version && candidates.length === 1) {
+        medicine = candidates[0];
+      }
+
+      const fulfilled = row.version
+        ? getPrescriptionMedicationFulfilledQuantity(sourceItem)
+        : Math.max(
+          Number(sourceItem.billedQuantity || 0),
+          medicine
+            ? billedEncounterMedicineQuantity(row.patientId, row.record.id, medicine.id)
+            : 0,
+        );
+      const remaining = quantityConfirmed ? Math.max(0, prescribedQuantity - fulfilled) : null;
+      const stock = medicine ? Math.max(0, Number(medicine.quantity) || 0) : 0;
+      const price = medicine ? Number(medicine.price) : NaN;
+      const issues = [];
+
+      if (!medicine) {
+        issues.push(candidates.length
+          ? 'Link Existing Product'
+          : 'Not in Inventory — Action Required');
+      } else if (medicine.active === false) {
+        issues.push('Inactive Inventory Product');
+      }
+      if (!quantityConfirmed) issues.push('Pending Doctor Confirmation — Quantity Required');
+      else if (remaining === 0) issues.push('Already Dispensed');
+      if (medicine && (!Number.isFinite(price) || price <= 0)) issues.push('Price Required');
+      const usesBatchExpiry = pharmacyProductUsesBatchExpiry(medicine, sourceItem, section);
+      if (medicine && usesBatchExpiry && !medicine.batch) issues.push('Batch Required');
+      if (medicine && usesBatchExpiry && !medicine.expiry) issues.push('Expiry Required');
+      if (medicine?.expiry && medicine.expiry < dateKey(today)) issues.push('Expired Stock');
+      if (medicine && quantityConfirmed && remaining > 0 && stock === 0) issues.push('Out of Stock');
+      else if (medicine && quantityConfirmed && remaining > stock) issues.push('Insufficient Stock');
+
+      const canBill = issues.length === 0;
+      const canPartialBill = issues.length === 1 && issues[0] === 'Insufficient Stock' && stock > 0;
+      const existingCartItem = pharmacyPosCart.find((cartItem) => cartItem.pharmacyPrescriptionItemKey === key);
+      const billingItem = canBill || canPartialBill ? {
+        medicineId: medicine.id,
+        name: medicine.name,
+        section,
+        batch: medicine.batch || '',
+        expiry: medicine.expiry || '',
+        quantity: Math.min(existingCartItem?.quantity || (canBill ? remaining : stock), remaining, stock),
+        maxQuantity: Math.min(remaining, stock),
+        price,
+        pharmacyPrescriptionItemKey: key,
+        ...(row.version ? { prescriptionMedicationId: sourceItem.id } : {
+          prescriptionItemId: sourceItem.id,
+          prescriptionDosage: sourceItem.dosage || '',
+          prescriptionFrequency: sourceItem.frequency || '',
+          prescriptionDurationDays: sourceItem.durationDays || '',
+          prescriptionInstructions: sourceItem.instructions || '',
+        }),
+      } : null;
+
+      return {
+        key,
+        isVersioned: Boolean(row.version),
+        sourceItem,
+        name,
+        section,
+        strength,
+        medicine,
+        selectedMedicineId: medicine?.id || sourceMedicineId || '',
+        candidates,
+        prescribedQuantity: quantityConfirmed ? prescribedQuantity : null,
+        remaining,
+        stock,
+        price: Number.isFinite(price) && price > 0 ? price : null,
+        issues,
+        status: issues[0] || 'Ready for Billing',
+        canBill,
+        canPartialBill,
+        excludedFromBill: previous?.excludedFromBill || false,
+        billingItem,
+      };
+    });
+
+    return {
+      prescriptionRows: reviewRows,
+      items: reviewRows
+        .filter((item) => item.canBill && !item.excludedFromBill)
+        .map((item) => item.billingItem),
+      skipped: reviewRows.flatMap((item) => item.issues.map((issue) => `${item.name}: ${issue}`)),
+    };
+  }
+
+  function buildPharmacyPosItems(row) {
+    return resolvePharmacyPosPrescriptionRows(row);
+  }
+
+  function refreshPharmacyPosPrescriptionRows() {
+    if (!pharmacyPosPrescription) return;
+    const resolved = resolvePharmacyPosPrescriptionRows(pharmacyPosPrescription, pharmacyPosPrescriptionRows);
+    const manualItems = pharmacyPosCart.filter((item) => !item.pharmacyPrescriptionItemKey);
+    pharmacyPosPrescriptionRows = resolved.prescriptionRows;
+    pharmacyPosCart = [...manualItems, ...resolved.items];
+    pharmacyPosSkipped = resolved.skipped;
+  }
+
+  function loadPharmacyPrescriptionIntoPos(row) {
+    const requestId = ++pharmacyPosLoadRequestId;
+    const resolved = resolvePharmacyPosPrescriptionRows(row, pharmacyPosPrescriptionRows);
     pharmacyPosPrescription = row;
     pharmacyPosPatientId = row.patientId;
-    pharmacyPosCart = items;
+    pharmacyPosPrescriptionRows = resolved.prescriptionRows;
+    pharmacyPosSkipped = resolved.skipped;
+    document.getElementById('pharmacyPosPrescriptionSelect').value = pharmacyPrescriptionRowKey(row);
+    pharmacyPosCart = resolved.items;
     pharmacyPosPayment = 'Cash';
     pharmacyPosDiscount = 0;
     showView('pharmacy');
     setPharmacyTab('pos');
-    renderPharmacyPos(skipped);
+    if (requestId === pharmacyPosLoadRequestId) renderPharmacyPos();
   }
 
-  function renderPharmacyPos(skipped = []) {
+  function openPharmacyPosForPrescription(row) {
+    loadPharmacyPrescriptionIntoPos(row);
+  }
+
+  function canManagePharmacyInventory() {
+    return !isApiConnected() || staffHasPermission('medicine_stock', 'manage');
+  }
+
+  function renderPharmacyPosPrescriptionLine(row, index) {
+    const cartIndex = pharmacyPosCart.findIndex((item) => item.pharmacyPrescriptionItemKey === row.key);
+    const cartItem = cartIndex >= 0 ? pharmacyPosCart[cartIndex] : null;
+    const doseDetails = [
+      row.strength,
+      row.sourceItem.dosage ? `Dose ${row.sourceItem.dosage}${row.sourceItem.doseUnit ? ` ${row.sourceItem.doseUnit}` : ''}` : '',
+      row.sourceItem.frequency,
+      row.sourceItem.durationDays ? `${row.sourceItem.durationDays} days` : '',
+      row.sourceItem.route ? `Route ${row.sourceItem.route}` : '',
+      row.sourceItem.instructions,
+    ].filter(Boolean).join(' · ');
+    const productOptions = row.candidates.map((medicine) => (
+      `<option value="${escapeHtml(medicine.id)}">${escapeHtml(`${medicine.name} · ${medicine.productSize || 'Strength not set'} · ${Number(medicine.quantity)} in stock`)}</option>`
+    )).join('');
+    const actions = [];
+    if (row.isVersioned && row.candidates.length && !row.sourceItem.medicineId && row.sourceItem.id) {
+      actions.push(`<select aria-label="Link ${escapeHtml(row.name)} to existing product" data-pos-link-prescription-product="${escapeHtml(row.key)}"><option value="">Link Existing Product</option>${productOptions}</select>`);
+    }
+    if (row.isVersioned && !row.medicine && !row.sourceItem.medicineId && row.sourceItem.id && canManagePharmacyInventory()) {
+      actions.push(`<button type="button" class="action-button" data-pos-add-new-product="${escapeHtml(row.key)}">Add New Inventory Product</button>`);
+    }
+    if (row.medicine && row.issues.some((issue) => ['Price Required', 'Batch Required', 'Expiry Required', 'Expired Stock', 'Inactive Inventory Product'].includes(issue)) && canManagePharmacyInventory()) {
+      actions.push(`<button type="button" class="action-button" data-pos-edit-product="${escapeHtml(row.medicine.id)}">Edit Product</button>`);
+    }
+    if (row.medicine && row.remaining > row.stock && canManagePharmacyOrders()) {
+      actions.push(`<button type="button" class="action-button" data-pos-order-stock="${escapeHtml(row.key)}">Order Stock</button>`);
+    }
+    if (row.canBill && !cartItem) {
+      actions.push(`<button type="button" class="action-button" data-pos-add-prescription-item="${escapeHtml(row.key)}">Add to Bill</button>`);
+    } else if (row.canPartialBill && !cartItem) {
+      actions.push(`<button type="button" class="action-button" data-pos-add-prescription-item="${escapeHtml(row.key)}">Bill Available Stock (${row.stock})</button>`);
+    }
+    const statusClass = row.canBill ? 'ready' : '';
+    const statusDetails = row.issues.length
+      ? `<span class="pharmacy-pos-row-issues">${row.issues.map((issue) => `<span>${escapeHtml(issue)}</span>`).join('')}</span>`
+      : '';
+    const dispenseControl = cartItem
+      ? `<div class="pharmacy-pos-quantity"><button type="button" aria-label="Decrease ${escapeHtml(row.name)} quantity" data-pos-qty-step="${cartIndex}" data-step="-1">−</button><input type="number" min="1" max="${cartItem.maxQuantity}" value="${cartItem.quantity}" aria-label="${escapeHtml(row.name)} quantity" data-pos-quantity="${cartIndex}" /><button type="button" aria-label="Increase ${escapeHtml(row.name)} quantity" data-pos-qty-step="${cartIndex}" data-step="1">+</button></div>`
+      : row.canBill || row.canPartialBill ? 'Not added' : '—';
+    const amount = cartItem
+      ? money(cartItem.price * cartItem.quantity)
+      : row.price && row.remaining ? money(row.price * row.remaining) : 'Pending';
+    const medicineType = pharmacyProductCategory(row.medicine, row.sourceItem, row.section);
+    const batchDetails = row.medicine
+      ? `${row.medicine.batch ? `Batch ${row.medicine.batch}` : 'Batch not recorded'} · ${row.medicine.expiry ? `Expiry ${formatDate(row.medicine.expiry)}` : 'Expiry not recorded'}`
+      : 'Inventory mapping required';
+    const routeDetails = row.sourceItem.route ? ` · ${row.sourceItem.route}` : '';
+    return `<tr data-prescription-row="${escapeHtml(row.key)}">
+      <td>${index + 1}</td>
+      <td><b>${escapeHtml(row.name)}</b><small>${escapeHtml(medicineType)}${escapeHtml(routeDetails)} · ${escapeHtml(doseDetails || 'Clinical instructions not recorded')}</small><small>${escapeHtml(batchDetails)}</small></td>
+      <td>${row.medicine ? `${row.stock} units` : '—'}</td>
+      <td>${row.prescribedQuantity ?? 'Required'}</td>
+      <td>${dispenseControl}</td>
+      <td>${row.price ? money(row.price) : 'Not Configured'}</td>
+      <td>${amount}</td>
+      <td><span class="pharmacy-pos-row-status ${statusClass}">${escapeHtml(row.status)}</span>${statusDetails}</td>
+      <td><div class="pharmacy-pos-row-actions">${actions.join('') || (row.status.includes('Doctor Confirmation') ? '<small>Ask the prescriber to confirm the quantity.</small>' : '—')}</div></td>
+    </tr>`;
+  }
+
+  function renderPharmacyPosManualLine(item, index, rowNumber) {
+    return `<tr>
+      <td>${rowNumber}</td>
+      <td><b>${escapeHtml(item.name)}</b><small>Added manually from inventory</small><small>${escapeHtml(item.batch ? `Batch ${item.batch}` : 'Batch not recorded')} · ${escapeHtml(item.expiry ? `Expiry ${formatDate(item.expiry)}` : 'Expiry not recorded')}</small></td>
+      <td>${Number(item.maxQuantity)} units</td>
+      <td>—</td>
+      <td><div class="pharmacy-pos-quantity"><button type="button" aria-label="Decrease ${escapeHtml(item.name)} quantity" data-pos-qty-step="${index}" data-step="-1">−</button><input type="number" min="1" max="${item.maxQuantity}" value="${item.quantity}" aria-label="${escapeHtml(item.name)} quantity" data-pos-quantity="${index}" /><button type="button" aria-label="Increase ${escapeHtml(item.name)} quantity" data-pos-qty-step="${index}" data-step="1">+</button></div></td>
+      <td>${money(item.price)}</td><td>${money(item.price * item.quantity)}</td>
+      <td><span class="pharmacy-pos-row-status ready">Ready for Billing</span></td>
+      <td><button type="button" class="remove-line" aria-label="Remove ${escapeHtml(item.name)}" data-pos-remove-item="${index}">Remove</button></td>
+    </tr>`;
+  }
+
+  function renderPharmacyPos() {
     const patientSearch = document.getElementById('pharmacyPosPatientSearch');
     if (!patientSearch) return;
     const patient = patientById(pharmacyPosPatientId);
     const patientOptions = document.getElementById('pharmacyPosPatientOptions');
-    patientOptions.innerHTML = data.patients.map((item) =>
-      `<option value="${escapeHtml(`${item.name} · ${item.code}`)}">${escapeHtml(item.phone || '')}</option>`
-    ).join('');
+    patientOptions.innerHTML = [
+      ...data.patients.map((item) =>
+        `<option value="${escapeHtml(`${item.name} · ${item.code}`)}">${escapeHtml(item.phone || '')}</option>`
+      ),
+      ...(data.queueTokens || []).filter((entry) => entry.tokenNumber).map((entry) => {
+        const tokenPatient = patientById(entry.patientId);
+        return tokenPatient
+          ? `<option value="Token ${escapeHtml(String(entry.tokenNumber))}">${escapeHtml(tokenPatient.name)}</option>`
+          : '';
+      }),
+    ].join('');
+    const prescriptionSelect = document.getElementById('pharmacyPosPrescriptionSelect');
+    const pendingRows = patient
+      ? getPharmacyPrescriptionQueueRows().filter((row) => row.patientId === patient.id)
+      : [];
+    const currentPrescriptionKey = pharmacyPosPrescription ? pharmacyPrescriptionRowKey(pharmacyPosPrescription) : '';
+    prescriptionSelect.innerHTML = pendingRows.length
+      ? `<option value="">Select a prescription…</option>${pendingRows.map((row) => (
+        `<option value="${escapeHtml(pharmacyPrescriptionRowKey(row))}">${escapeHtml(formatDate(row.date))} · Rx ${escapeHtml(String(row.version?.revision || 'legacy'))}</option>`
+      )).join('')}`
+      : `<option value="">${patient ? 'No pending prescriptions' : 'Select a patient first'}</option>`;
+    if (pendingRows.some((row) => pharmacyPrescriptionRowKey(row) === currentPrescriptionKey)) {
+      prescriptionSelect.value = currentPrescriptionKey;
+    } else if (pendingRows.length === 1) {
+      prescriptionSelect.value = pharmacyPrescriptionRowKey(pendingRows[0]);
+    }
     if (patient && document.activeElement !== patientSearch) {
       patientSearch.value = `${patient.name} · ${patient.code}`;
     }
@@ -10493,29 +12494,32 @@
     patientSummary.classList.toggle('hidden', !patient);
     patientSummary.textContent = patient ? `${patient.name} · ${patient.code} · ${patient.phone || 'No mobile recorded'}` : '';
     const rxNote = document.getElementById('pharmacyPosPrescriptionNote');
-    const rxParts = [];
     if (pharmacyPosPrescription) {
-      rxParts.push(`Loaded ${pharmacyPosCart.length} item(s) from Rx (${formatDate(pharmacyPosPrescription.date)})`);
-      if (skipped.length) rxParts.push(skipped.join(' · '));
+      const medicineCount = pharmacyPosPrescriptionRows.filter((item) => item.section !== 'INJECTION').length;
+      const injectionCount = pharmacyPosPrescriptionRows.length - medicineCount;
+      const readyCount = pharmacyPosPrescriptionRows.filter((item) => item.canBill).length;
+      const attentionCount = pharmacyPosPrescriptionRows.length - readyCount;
+      rxNote.textContent = `Prescription loaded successfully · ${formatDate(pharmacyPosPrescription.date)} · Total prescribed items: ${pharmacyPosPrescriptionRows.length} · Medicines: ${medicineCount} · Injections: ${injectionCount} · Loaded: ${pharmacyPosPrescriptionRows.length} · Ready for billing: ${readyCount} · Items requiring attention: ${attentionCount}.`;
     } else {
-      rxParts.push(patient ? 'Patient selected. Add medicines or load the latest prescription.' : 'Select a registered patient to create an invoice.');
+      rxNote.textContent = patient ? 'Patient selected. Add medicines or load a finalized prescription.' : 'Select a registered patient to create an invoice.';
     }
-    rxNote.textContent = rxParts.join(' · ');
     rxNote.classList.remove('hidden');
 
     document.getElementById('pharmacyPosInvoiceDate').textContent =
       `New sale · ${formatDate(dateKey(today))}`;
     document.getElementById('pharmacyPosClinicTag').textContent = data.settings.clinicName || 'CSK CLINIC';
-    document.getElementById('pharmacyPosEmpty').classList.toggle('hidden', pharmacyPosCart.length > 0);
-    document.getElementById('pharmacyPosItemsTable').innerHTML = pharmacyPosCart.map((item, index) => `<tr>
-      <td><b>${escapeHtml(item.name)}</b><small>${escapeHtml([item.prescriptionDosage, item.prescriptionFrequency].filter(Boolean).join(' · ') || `${item.maxQuantity} units available`)}</small></td>
-      <td>${escapeHtml(item.batch || '—')}<small>${escapeHtml(item.expiry ? formatDate(item.expiry) : '—')}</small></td>
-      <td><div class="pharmacy-pos-quantity"><button type="button" aria-label="Decrease ${escapeHtml(item.name)} quantity" data-pos-qty-step="${index}" data-step="-1">−</button><input type="number" min="1" max="${item.maxQuantity}" value="${item.quantity}" aria-label="${escapeHtml(item.name)} quantity" data-pos-quantity="${index}" /><button type="button" aria-label="Increase ${escapeHtml(item.name)} quantity" data-pos-qty-step="${index}" data-step="1">+</button></div></td>
-      <td>${money(item.price)}</td><td><b>${money(item.price * item.quantity)}</b></td>
-      <td><button type="button" class="remove-line" aria-label="Remove ${escapeHtml(item.name)}" data-pos-remove-item="${index}">×</button></td>
-    </tr>`).join('');
+    document.getElementById('pharmacyPosEmpty').classList.toggle('hidden', pharmacyPosCart.length > 0 || pharmacyPosPrescriptionRows.length > 0);
+    const manualRows = pharmacyPosCart
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !item.pharmacyPrescriptionItemKey);
+    const prescriptionRows = pharmacyPosPrescriptionRows
+      .map((item, index) => renderPharmacyPosPrescriptionLine(item, index));
+    const manualRowsHtml = manualRows.map(({ item, index }, offset) => (
+      renderPharmacyPosManualLine(item, index, pharmacyPosPrescriptionRows.length + offset + 1)
+    ));
+    document.getElementById('pharmacyPosItemsTable').innerHTML = [...prescriptionRows, ...manualRowsHtml].join('');
     document.getElementById('pharmacyPosItemCount').textContent =
-      `${pharmacyPosCart.length} line${pharmacyPosCart.length === 1 ? '' : 's'} · ${pharmacyPosCart.reduce((sum, item) => sum + item.quantity, 0)} units`;
+      `${pharmacyPosPrescriptionRows.length} Rx item${pharmacyPosPrescriptionRows.length === 1 ? '' : 's'} loaded · ${pharmacyPosCart.length} billable line${pharmacyPosCart.length === 1 ? '' : 's'} · ${pharmacyPosCart.reduce((sum, item) => sum + item.quantity, 0)} units`;
     document.getElementById('pharmacyPosDiscount').value = String(pharmacyPosDiscount);
     document.querySelectorAll('[data-pos-payment]').forEach((button) => {
       const selected = button.dataset.posPayment === pharmacyPosPayment;
@@ -10523,6 +12527,86 @@
       button.setAttribute('aria-pressed', String(selected));
     });
     updatePharmacyPosTotals();
+  }
+
+  async function linkPharmacyPrescriptionProduct(itemKey, medicineId) {
+    const row = pharmacyPosPrescriptionRows.find((item) => item.key === itemKey);
+    const medicine = data.medicines.find((item) => item.id === medicineId && item.active !== false);
+    if (!row || !medicine) {
+      showToast('Prescription item or active inventory product is no longer available.');
+      return;
+    }
+    if (!canManagePharmacyInventory()) {
+      showToast('Your account does not have permission to link inventory products.');
+      return;
+    }
+    if (!row.isVersioned || !row.sourceItem.id || row.sourceItem.medicineId) {
+      showToast('This prescription item cannot be relinked. Ask the doctor to issue a corrected prescription.');
+      return;
+    }
+    const requestId = pharmacyPosLoadRequestId;
+    try {
+      if (isApiConnected()) {
+        const linkedMedication = await apiRequest(
+          `/prescription-medications/${encodeURIComponent(row.sourceItem.id)}/inventory-link`,
+          { method: 'PATCH', body: JSON.stringify({ medicineId: medicine.id }) },
+        );
+        if (requestId !== pharmacyPosLoadRequestId) return;
+        Object.assign(row.sourceItem, linkedMedication);
+      } else {
+        row.sourceItem.medicineId = medicine.id;
+      }
+      row.selectedMedicineId = medicine.id;
+      refreshPharmacyPosPrescriptionRows();
+      renderPharmacyPos();
+      showToast(`${medicine.name} linked to the prescription item.`);
+    } catch (error) {
+      console.error('Unable to link inventory product to prescription item.', error);
+      showToast(error.message || 'Unable to link inventory product.');
+    }
+  }
+
+  function addInventoryProductForPharmacyPrescriptionItem(itemKey) {
+    const row = pharmacyPosPrescriptionRows.find((item) => item.key === itemKey);
+    if (!row || !row.isVersioned || !row.sourceItem.id || row.sourceItem.medicineId) {
+      showToast('This item cannot be linked to a new inventory product.');
+      return;
+    }
+    if (!canManagePharmacyInventory()) {
+      showToast('Your account does not have permission to add inventory products.');
+      return;
+    }
+    pharmacyPosPendingMedicineLinkKey = itemKey;
+    openMedicineEditor('', {
+      name: row.name,
+      productSize: row.strength,
+      category: row.section === 'INJECTION' ? 'Injection' : row.sourceItem.medicineForm || '',
+    });
+  }
+
+  function openPurchaseOrderForPharmacyPrescriptionItem(itemKey) {
+    const row = pharmacyPosPrescriptionRows.find((item) => item.key === itemKey);
+    if (!row?.medicine) {
+      showToast('Link this item to an inventory product before ordering stock.');
+      return;
+    }
+    if (!canManagePharmacyOrders()) {
+      showToast('Your account does not have permission to create purchase orders.');
+      return;
+    }
+    setPharmacyTab('purchases');
+    openPurchaseOrderForm();
+    const modal = document.getElementById('purchaseOrderModal');
+    if (modal.classList.contains('hidden')) return;
+    const line = document.querySelector('#purchaseOrderLines .purchase-order-line:last-child');
+    if (!line) return;
+    const medicineSelect = line.querySelector('.purchase-line-medicine');
+    medicineSelect.value = row.medicine.id;
+    medicineSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    line.querySelector('.purchase-line-quantity').value = String(Math.max(1, (row.remaining || 1) - row.stock));
+    document.getElementById('purchaseOrderForm').elements.namedItem('notes').value =
+      `Reorder for pending prescription item ${row.sourceItem.id || row.key} · ${row.name}`;
+    updateProcurementTotal('purchaseOrderLines', 'purchaseOrderTotal', 'Order total');
   }
 
   function updatePharmacyPosTotals() {
@@ -10535,7 +12619,11 @@
     document.getElementById('pharmacyPosGrandTotal').textContent = money(total);
     const collectButton = document.getElementById('pharmacyPosCollect');
     collectButton.textContent = `Collect ${money(total)} & Print Bill`;
-    collectButton.disabled = !pharmacyPosPatientId || !pharmacyPosCart.length || !canCreateInvoices();
+    collectButton.disabled = !pharmacyPosPatientId
+      || !pharmacyPosCart.length
+      || pharmacyPosCart.some((item) => !Number.isFinite(item.price) || item.price <= 0)
+      || total <= 0
+      || !canCreateInvoices();
   }
 
   function renderPharmacyPosMedicineSuggestions() {
@@ -10556,11 +12644,13 @@
 
   function addPharmacyPosMedicine(medicineId) {
     const medicine = data.medicines.find((item) => item.id === medicineId && item.active !== false);
-    if (!medicine || Number(medicine.quantity) < 1) {
-      showToast('This medicine is not currently available in stock.');
+    if (!medicine || Number(medicine.quantity) < 1 || Number(medicine.price) <= 0) {
+      showToast(!medicine || Number(medicine.quantity) < 1
+        ? 'This medicine is not currently available in stock.'
+        : 'Configure a valid selling price before adding this medicine to a bill.');
       return;
     }
-    const existing = pharmacyPosCart.find((item) => item.medicineId === medicine.id);
+    const existing = pharmacyPosCart.find((item) => !item.pharmacyPrescriptionItemKey && item.medicineId === medicine.id);
     if (existing) existing.quantity = Math.min(existing.maxQuantity, existing.quantity + 1);
     else pharmacyPosCart.push({
       medicineId: medicine.id,
@@ -10576,25 +12666,37 @@
     renderPharmacyPos();
   }
 
-  function loadLatestPharmacyPrescription() {
+  async function loadLatestPharmacyPrescription() {
     const patientSearch = document.getElementById('pharmacyPosPatientSearch');
     const patient = patientById(pharmacyPosPatientId) || resolvePharmacyPosPatient(patientSearch.value);
     if (!patient) {
       showToast('Select a registered patient before loading a prescription.');
       return;
     }
+    const requestId = ++pharmacyPosLoadRequestId;
+    const selectedPatientId = patient.id;
+    const requestedKey = document.getElementById('pharmacyPosPrescriptionSelect').value;
+    if (isApiConnected()) await refreshPharmacyPrescriptionQueue();
+    if (requestId !== pharmacyPosLoadRequestId || pharmacyPosPatientId && pharmacyPosPatientId !== selectedPatientId) return;
     pharmacyPosPatientId = patient.id;
-    const row = getPrescriptionListRows().find((item) =>
-      item.patientId === patient.id && prescriptionRowMedicines(item).length > 0
-    );
+    const patientRows = getPharmacyPrescriptionQueueRows().filter((item) => item.patientId === patient.id);
+    const selectedKey = requestedKey || document.getElementById('pharmacyPosPrescriptionSelect').value;
+    const row = selectedKey
+      ? patientRows.find((item) => pharmacyPrescriptionRowKey(item) === selectedKey)
+        || (patientRows.length === 1 ? patientRows[0] : null)
+      : patientRows.length === 1 ? patientRows[0] : null;
     if (!row) {
       pharmacyPosPrescription = null;
+      pharmacyPosPrescriptionRows = [];
       pharmacyPosCart = [];
+      pharmacyPosSkipped = [];
       renderPharmacyPos();
-      showToast('No medicine prescription was found for this patient.');
+      showToast(patientRows.length
+        ? 'Select the correct prescription from the list before loading it.'
+        : 'No pending finalized prescription was found for this patient.');
       return;
     }
-    openPharmacyPosForPrescription(row);
+    loadPharmacyPrescriptionIntoPos(row);
   }
 
   function collectPharmacyPosBill() {
@@ -10609,6 +12711,10 @@
     }
     if (!pharmacyPosCart.length) {
       showToast('Add at least one in-stock medicine to the bill.');
+      return;
+    }
+    if (pharmacyPosCart.some((item) => !Number.isFinite(item.price) || item.price <= 0)) {
+      showToast('Resolve every unconfigured product price before checkout.');
       return;
     }
     const items = pharmacyPosCart.map((item) => ({
@@ -10640,12 +12746,16 @@
   }
 
   function clearPharmacyPosCheckout() {
+    pharmacyPosLoadRequestId += 1;
     pharmacyPosPrescription = null;
+    pharmacyPosPrescriptionRows = [];
     pharmacyPosPatientId = '';
     pharmacyPosCart = [];
+    pharmacyPosSkipped = [];
     pharmacyPosPayment = 'Cash';
     pharmacyPosDiscount = 0;
     document.getElementById('pharmacyPosPatientSearch').value = '';
+    document.getElementById('pharmacyPosPrescriptionSelect').value = '';
     document.getElementById('pharmacyPosMedicineSearch').value = '';
     document.getElementById('pharmacyPosMedicineSuggestions').classList.add('hidden');
   }
@@ -12667,12 +14777,17 @@
     }
   }
 
-  function openMedicineEditor(id) {
+  function openMedicineEditor(id, prefill = null) {
     const form = document.getElementById('medicineForm');
     resetForm(form);
     const medicine = data.medicines.find((item) => item.id === id);
     document.getElementById('medicineModalTitle').textContent = medicine ? 'Edit medicine' : 'Add medicine';
     if (medicine) Object.entries(medicine).forEach(([name, value]) => { if (form.elements.namedItem(name)) form.elements.namedItem(name).value = value ?? ''; });
+    else if (prefill) {
+      form.elements.namedItem('name').value = prefill.name || '';
+      form.elements.namedItem('category').value = prefill.category || '';
+      form.elements.namedItem('productSize').value = prefill.productSize || '';
+    }
     openModal('medicineModal');
   }
 
@@ -13478,7 +15593,49 @@
       return;
     }
     if (target.id === 'pharmacyPosLoadPrescription') {
-      loadLatestPharmacyPrescription();
+      try {
+        await loadLatestPharmacyPrescription();
+      } catch (error) {
+        showToast(error.message || 'Unable to load the prescription.');
+      }
+      return;
+    }
+    if (target.id === 'refreshPharmacyPrescriptionQueue') {
+      try {
+        await refreshPharmacyPrescriptionQueue();
+      } catch (error) {
+        showToast(error.message || 'Unable to refresh the prescription queue.');
+      }
+      return;
+    }
+    if (target.matches('[data-pharmacy-load-prescription]')) {
+      const key = target.dataset.pharmacyLoadPrescription;
+      const row = getPharmacyPrescriptionQueueRows().find((item) => pharmacyPrescriptionRowKey(item) === key);
+      if (!row) {
+        showToast('Prescription is no longer available. Refresh the queue and retry.');
+        return;
+      }
+      loadPharmacyPrescriptionIntoPos(row);
+      return;
+    }
+    if (target.matches('[data-pos-add-prescription-item]')) {
+      const row = pharmacyPosPrescriptionRows.find((item) => item.key === target.dataset.posAddPrescriptionItem);
+      if (!row?.billingItem) return;
+      row.excludedFromBill = false;
+      pharmacyPosCart.push({ ...row.billingItem });
+      renderPharmacyPos();
+      return;
+    }
+    if (target.matches('[data-pos-add-new-product]')) {
+      addInventoryProductForPharmacyPrescriptionItem(target.dataset.posAddNewProduct);
+      return;
+    }
+    if (target.matches('[data-pos-edit-product]')) {
+      openMedicineEditor(target.dataset.posEditProduct);
+      return;
+    }
+    if (target.matches('[data-pos-order-stock]')) {
+      openPurchaseOrderForPharmacyPrescriptionItem(target.dataset.posOrderStock);
       return;
     }
     if (target.matches('[data-pos-add-medicine]')) {
@@ -13486,7 +15643,11 @@
       return;
     }
     if (target.matches('[data-pos-remove-item]')) {
-      pharmacyPosCart.splice(Number(target.dataset.posRemoveItem), 1);
+      const removed = pharmacyPosCart.splice(Number(target.dataset.posRemoveItem), 1)[0];
+      if (removed?.pharmacyPrescriptionItemKey) {
+        const row = pharmacyPosPrescriptionRows.find((item) => item.key === removed.pharmacyPrescriptionItemKey);
+        if (row) row.excludedFromBill = true;
+      }
       renderPharmacyPos();
       return;
     }
@@ -13730,6 +15891,10 @@
       await openNurseIntake(target.dataset.recordQueueIntake);
       return;
     }
+    if (target.matches('[data-doctor-retry-token]')) {
+      await openDoctorQueuePatient(target.dataset.doctorRetryToken);
+      return;
+    }
     if (target.matches('[data-doctor-select-token]')) {
       showView('doctor');
       await openDoctorQueuePatient(target.dataset.doctorSelectToken);
@@ -13765,6 +15930,12 @@
     }
     if (target.matches('[data-doctor-complete-token]')) {
       try {
+        const queueEntry = (data.queueTokens || []).find((item) => item.id === target.dataset.doctorCompleteToken);
+        if (queueEntry && hasStoredConsultationDraft(queueEntry.patientId, queueEntry.encounterId)) {
+          openConsultationPrescriptionEditor(queueEntry.patientId, '', null, queueEntry.encounterId);
+          showToast('A saved consultation draft is open. Restore and save it, or explicitly discard it, before completing this visit.');
+          return;
+        }
         await updateQueueEntry(target.dataset.doctorCompleteToken, 'COMPLETED');
         activeDoctorQueueTokenId = target.dataset.doctorCompleteToken;
         renderDoctorWorkspace();
@@ -13780,7 +15951,9 @@
     }
     if (target.matches('[data-doctor-continue-consultation]')) {
       const entry = getDoctorQueueEntries().find((item) => item.id === target.dataset.doctorContinueConsultation);
-      if (entry) openConsultationPrescriptionEditor(entry.patientId, '', null, entry.encounterId);
+      if (entry && canWriteConsultationPrescriptions()) {
+        openConsultationPrescriptionEditor(entry.patientId, '', null, entry.encounterId);
+      }
       return;
     }
     if (target.matches('[data-doctor-open-consultation]')) {
@@ -13951,7 +16124,9 @@
       return;
     }
     if (target.matches('[data-rx-add-medicine]')) {
-      const medicine = data.medicines.find((item) => item.id === target.dataset.rxAddMedicine);
+      const medicine = data.medicines.find((item) =>
+        item.id === target.dataset.rxAddMedicine && item.active !== false
+      );
       if (!medicine) {
         showToast('That medicine is no longer available. Search and select it again.');
         return;
@@ -13964,10 +16139,72 @@
         manufacturer: medicine.manufacturer,
         strength: medicine.productSize,
       });
+      clearPrescriptionMedicineSearch(target.dataset.rxSection);
+      return;
+    }
+    if (target.matches('[data-rx-add-catalog]')) {
+      let catalogKey = '';
+      try {
+        catalogKey = decodeURIComponent(target.dataset.rxAddCatalog || '');
+      } catch (error) {
+        showToast('Unable to read that global medicine. Search again.');
+        return;
+      }
+      const medicine = getPrescriptionMedicineCatalog().find((item) =>
+        item.isGlobalCatalog && item.catalogKey === catalogKey
+      );
+      if (!medicine) {
+        showToast('That global medicine is no longer available. Search again.');
+        return;
+      }
+      const section = target.dataset.rxSection;
+      addPrescriptionMedicationRow(section, null, true);
+      const row = document.querySelector(`[data-rx-rows="${section}"] .rx-medication-row:last-child`);
+      if (!row) {
+        showToast('Unable to add this medicine to the prescription. Retry.');
+        return;
+      }
+      selectPrescriptionMedicine(row, medicine);
+      clearPrescriptionMedicineSearch(section);
+      return;
+    }
+    if (target.matches('[data-rx-edit-row]')) {
+      const row = target.closest('.rx-medication-row');
+      setPrescriptionMedicationRowEditing(row, row.dataset.editing !== 'true');
+      if (row.dataset.editing === 'true') {
+        row.querySelector('input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)')?.focus();
+      }
+      updateConsultationProgress();
+      return;
+    }
+    if (target.matches('[data-rx-duplicate-row]')) {
+      const row = target.closest('.rx-medication-row');
+      const section = row.dataset.rxSection;
+      const rows = [...document.querySelectorAll(`[data-rx-rows="${section}"] .rx-medication-row`)];
+      const item = getPrescriptionMedicationPayload(section)[rows.indexOf(row)];
+      const duplicate = addPrescriptionMedicationRow(section, item, !item.medicineId, true);
+      duplicate.querySelector('.rx-medicine-name [name="name"]')?.focus();
+      updateConsultationProgress();
+      return;
+    }
+    if (target.matches('[data-rx-move-up], [data-rx-move-down]')) {
+      const row = target.closest('.rx-medication-row');
+      const section = row.dataset.rxSection;
+      const sibling = target.matches('[data-rx-move-up]')
+        ? row.previousElementSibling
+        : row.nextElementSibling;
+      if (sibling?.matches('.rx-medication-row')) {
+        if (target.matches('[data-rx-move-up]')) row.parentElement.insertBefore(row, sibling);
+        else row.parentElement.insertBefore(sibling, row);
+        updatePrescriptionMedicationSerials(section);
+      }
       return;
     }
     if (target.matches('[data-rx-remove-row]')) {
-      target.closest('.rx-medication-row, .rx-structured-row')?.remove();
+      const row = target.closest('.rx-medication-row, .rx-structured-row');
+      const section = row?.dataset.rxSection;
+      row?.remove();
+      if (section) updatePrescriptionMedicationSerials(section);
       updateConsultationSafetyWarnings();
       updateConsultationProgress();
       return;
@@ -14330,6 +16567,7 @@
     }
     if (target.matches('[data-close-modal]')) {
       if (target.closest('#patientRecordsModal')) activePatientRecordsId = '';
+      if (target.closest('#medicineModal')) pharmacyPosPendingMedicineLinkKey = '';
       closeModal(target.closest('.modal-backdrop'));
     }
     if (target.classList.contains('modal-backdrop') && event.target === target) {
@@ -14868,7 +17106,9 @@
     if (isApiConnected()) {
       const payload = apiMedicinePayload(fields);
       try {
+        let newlyCreatedMedicine = null;
         if (id) {
+          const stockDifference = payload.quantity - Number(current?.quantity || 0);
           await apiRequest(`/medicines/${encodeURIComponent(id)}`, {
             method: 'PATCH',
             body: JSON.stringify({
@@ -14885,8 +17125,6 @@
               sellingPrice: payload.sellingPrice,
             }),
           });
-
-          const stockDifference = payload.quantity - Number(current?.quantity || 0);
           if (stockDifference !== 0) {
             await apiRequest(`/medicines/${encodeURIComponent(id)}/stock`, {
               method: 'POST',
@@ -14897,11 +17135,33 @@
               }),
             });
           }
+          if (current) Object.assign(current, {
+            name: payload.name,
+            category: payload.category,
+            brand: payload.brand,
+            manufacturer: payload.manufacturer,
+            productSize: payload.productSize,
+            supplier: payload.supplier,
+            batch: payload.batchNumber,
+            quantity: payload.quantity,
+            cost: payload.purchasePrice,
+            price: payload.sellingPrice,
+          });
         } else {
-          await apiRequest('/medicines', {
+          const created = await apiRequest('/medicines', {
             method: 'POST',
             body: JSON.stringify(payload),
           });
+          newlyCreatedMedicine = normalizeApiMedicine(created);
+          data.medicines = [...data.medicines.filter((item) => item.id !== newlyCreatedMedicine.id), newlyCreatedMedicine];
+        }
+        const pendingLinkKey = pharmacyPosPendingMedicineLinkKey;
+        pharmacyPosPendingMedicineLinkKey = '';
+        if (pendingLinkKey && newlyCreatedMedicine?.id) {
+          await linkPharmacyPrescriptionProduct(pendingLinkKey, newlyCreatedMedicine.id);
+        } else {
+          refreshPharmacyPosPrescriptionRows();
+          renderPharmacyPos();
         }
         scheduleLiveDataRefresh();
         closeModal(document.getElementById('medicineModal'));
@@ -14958,6 +17218,18 @@
           createdAt: new Date().toISOString(),
         });
       }
+      const pendingLinkKey = pharmacyPosPendingMedicineLinkKey;
+      pharmacyPosPendingMedicineLinkKey = '';
+      if (pendingLinkKey) {
+        await linkPharmacyPrescriptionProduct(pendingLinkKey, medicine.id);
+      } else {
+        refreshPharmacyPosPrescriptionRows();
+        renderPharmacyPos();
+      }
+    }
+    if (current) {
+      refreshPharmacyPosPrescriptionRows();
+      renderPharmacyPos();
     }
     save(); renderAll(); closeModal(document.getElementById('medicineModal')); showToast(current ? 'Medicine details updated.' : 'Medicine added to inventory.');
   });
@@ -15341,9 +17613,13 @@
   document.getElementById('pharmacyPosPatientSearch').addEventListener('input', (event) => {
     const patient = resolvePharmacyPosPatient(event.currentTarget.value);
     if (patient?.id !== pharmacyPosPatientId) {
+      pharmacyPosLoadRequestId += 1;
       pharmacyPosPatientId = patient?.id || '';
       pharmacyPosPrescription = null;
+      pharmacyPosPrescriptionRows = [];
       pharmacyPosCart = [];
+      pharmacyPosSkipped = [];
+      document.getElementById('pharmacyPosPrescriptionSelect').value = '';
     }
     renderPharmacyPos();
   });
@@ -15353,11 +17629,59 @@
     updatePharmacyPosTotals();
   });
   document.addEventListener('change', (event) => {
-    if (!event.target.matches('[data-pos-quantity]')) return;
-    const item = pharmacyPosCart[Number(event.target.dataset.posQuantity)];
-    if (!item) return;
-    item.quantity = Math.max(1, Math.min(item.maxQuantity, Number(event.target.value) || 1));
-    renderPharmacyPos();
+    if (event.target.matches('[data-edit-stock-medicine]')) {
+      void (async () => {
+        const medicine = data.medicines.find((item) => item.id === event.target.dataset.editStockMedicine);
+        if (!medicine) return;
+        const quantity = Number(event.target.value);
+        if (!Number.isInteger(quantity) || quantity < 0 || quantity > 2147483647) {
+          event.target.value = String(medicine.quantity);
+          showToast('Enter a valid whole stock quantity.');
+          return;
+        }
+        if (quantity === Number(medicine.quantity)) return;
+        if (!canManagePharmacyInventory()) {
+          event.target.value = String(medicine.quantity);
+          showToast('Your account does not have permission to edit stock.');
+          return;
+        }
+        if (isApiConnected()) {
+          try {
+            const result = await apiRequest(`/medicines/${encodeURIComponent(medicine.id)}/stock`, {
+              method: 'POST',
+              body: JSON.stringify({
+                operation: 'SET',
+                quantity,
+                reason: 'Stock quantity edited from Inventory & Stock',
+              }),
+            });
+            medicine.quantity = Number(result.quantity);
+            renderMedicines();
+            showToast(`${medicine.name} stock set to ${quantity} units.`);
+          } catch (error) {
+            event.target.value = String(medicine.quantity);
+            showToast(error.message || 'Unable to update stock quantity.');
+          }
+        } else {
+          medicine.quantity = quantity;
+          save();
+          renderMedicines();
+          showToast(`${medicine.name} stock set to ${quantity} units.`);
+        }
+      })();
+      return;
+    }
+    if (event.target.matches('[data-pos-link-prescription-product]')) {
+      const itemKey = event.target.dataset.posLinkPrescriptionProduct;
+      if (event.target.value) void linkPharmacyPrescriptionProduct(itemKey, event.target.value);
+      return;
+    }
+    if (event.target.matches('[data-pos-quantity]')) {
+      const item = pharmacyPosCart[Number(event.target.dataset.posQuantity)];
+      if (!item) return;
+      item.quantity = Math.max(1, Math.min(item.maxQuantity, Number(event.target.value) || 1));
+      renderPharmacyPos();
+    }
   });
 
   document.getElementById('invoiceForm').addEventListener('submit', async (event) => {
@@ -15375,8 +17699,20 @@
     const total = subtotal - discount + taxAmount;
     const paid = Number(fields.get('paid')) || 0;
     if (paid < 0 || paid > total) { showToast('Payment cannot exceed the invoice total.'); return; }
-    const medicineIds = items.filter((item) => item.medicineId).map((item) => item.medicineId);
-    if (new Set(medicineIds).size !== medicineIds.length) {
+    const invoiceMedicineLines = new Map();
+    items.filter((item) => item.medicineId).forEach((item) => {
+      const lines = invoiceMedicineLines.get(item.medicineId) || [];
+      lines.push(item);
+      invoiceMedicineLines.set(item.medicineId, lines);
+    });
+    const invalidMedicineDuplicate = [...invoiceMedicineLines.values()].some((lines) => (
+      lines.length > 1 &&
+      (
+        lines.some((item) => !item.prescriptionMedicationId && !item.prescriptionItemId) ||
+        new Set(lines.map((item) => item.prescriptionMedicationId || item.prescriptionItemId)).size !== lines.length
+      )
+    ));
+    if (invalidMedicineDuplicate) {
       showToast('Add each medicine only once per invoice.');
       return;
     }
@@ -16175,7 +18511,10 @@
     });
   });
   const consultationPrescriptionForm = document.getElementById('consultationPrescriptionForm');
-  consultationPrescriptionForm.addEventListener('input', () => {
+  consultationPrescriptionForm.addEventListener('input', (event) => {
+    if (event.target.matches('[data-rx-search]')) {
+      searchPrescriptionMedicines(event.target.dataset.rxSearch);
+    }
     consultationPrescriptionHasChanges = true;
     consultationReviewAcknowledged = false;
     scheduleConsultationDraftSave();
@@ -16463,15 +18802,10 @@
       }
 
       try {
-        const restored = await restoreApiSession();
-        clinicConnectionState.authentication = restored ? 'authenticated' : 'unauthenticated';
+        await clearPreviousTabSession();
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          clinicConnectionState.authentication = 'session-expired';
-        } else {
-          clinicConnectionState.authentication = 'unauthenticated';
-        }
-        console.warn('Unable to restore the clinic session.', error);
+        clinicConnectionState.authentication = 'unauthenticated';
+        console.warn('Unable to clear the previous clinic session.', error);
       }
       updateApiStatusText();
       return clinicConnectionState.api === 'connected';
