@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   Patch,
@@ -24,6 +25,18 @@ const TEMPLATE_ADMINS = [UserRole.SUPER_ADMIN, UserRole.CLINIC_OWNER, UserRole.C
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class ClinicalImportsController {
   constructor(private readonly imports: ClinicalImportsService) {}
+
+  @Get('diagnoses')
+  @Roles(...TEMPLATE_ADMINS)
+  listDiagnoses(@CurrentUser() user: AuthenticatedUser) {
+    return this.imports.listDiagnoses(user);
+  }
+
+  @Post('diagnoses')
+  @Roles(...TEMPLATE_ADMINS)
+  createDiagnosis(@CurrentUser() user: AuthenticatedUser, @Body() body: { name: string; icdCode?: string; aliases?: string[] }) {
+    return this.imports.createDiagnosis(user, body);
+  }
 
   @Get('templates')
   @Roles(...TEMPLATE_ADMINS)

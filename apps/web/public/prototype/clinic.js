@@ -4197,6 +4197,9 @@
   }
 
   let consultationPrescriptionHasChanges = false;
+  let databaseClinicalTemplates = null;
+  let databaseClinicalDiagnoses = null;
+  let activeDoctorDiagnosisName = '';
   let consultationDraftSaveTimer = null;
   let consultationDraftSnapshot = null;
   let consultationReviewAcknowledged = false;
@@ -4671,18 +4674,94 @@
     }
   }
 
+  async function loadDatabaseClinicalTemplateData() {
+    if (!isApiConnected()) return;
+    try {
+      const [templates, diagnoses, bundles] = await Promise.all([
+        apiRequest('/clinical-imports/templates'),
+        apiRequest('/clinical-imports/diagnoses'),
+        apiRequest('/clinical-imports/bundles'),
+      ]);
+      databaseClinicalTemplates = templates;
+      databaseClinicalDiagnoses = diagnoses;
+      window.databaseClinicalBundles = bundles;
+      renderDoctorClinicalTemplates();
+    } catch (error) {
+      console.warn('Unable to load diagnosis-specific clinical template data.', error);
+    }
+  }
+
   function renderDoctorClinicalTemplates() {
     const templatesTarget = document.getElementById('doctorClinicalTemplates');
     const favoritesTarget = document.getElementById('doctorTemplateFavorites');
     if (!templatesTarget || !favoritesTarget) return;
-    const favoriteIds = getDoctorTemplateFavoriteIds();
-    const favoriteTemplates = favoriteIds
-      .map((id) => DOCTOR_CLINICAL_TEMPLATES.find((template) => template.id === id))
+    const diagnosisInput = document.querySelector('.clinical-diagnosis-row [name="diagnosisName"]');
+    const diagnosisName = String(diagnosisInput?.value || '').trim();
+    if (!diagnosisName) {
+      activeDoctorDiagnosisName = '';
+      templatesTarget.innerHTML = '<p class="doctor-template-empty">Select a diagnosis to view relevant prescription templates.</p>';
+      favoritesTarget.innerHTML = '';
+      bindDoctorTemplateExcelImports();
+      return;
+    }
+    const normalized = diagnosisName.toLocaleLowerCase();
+    const aliasMatch = CLINICAL_DIAGNOSIS_CATALOG.find((item) =>
+      item.name.toLocaleLowerCase() === normalized ||
+      item.code.toLocaleLowerCase() === normalized ||
+      (item.aliases || []).some((alias) => alias.toLocaleLowerCase() === normalized)
+    );
+    const selectedDiagnosis = aliasMatch?.name || diagnosisName;
+    if (activeDoctorDiagnosisName && activeDoctorDiagnosisName !== selectedDiagnosis) {
+      const hasAppliedItems = [...document.querySelectorAll('.rx-medication-row')].some((row) =>
+        row.querySelector('[name="name"]')?.value.trim()
+      );
+      if (hasAppliedItems && !window.confirm(`Diagnosis changed to ${selectedDiagnosis}. Existing prescription draft items will be retained. Continue?`)) {
+        if (diagnosisInput) diagnosisInput.value = activeDoctorDiagnosisName;
+        return;
+      }
+    }
+    activeDoctorDiagnosisName = selectedDiagnosis;
+    const databaseRelevant = Array.isArray(databaseClinicalTemplates)
+      ? databaseClinicalTemplates
+        .filter((template) => String(template.diagnosis || '').toLocaleLowerCase() === selectedDiagnosis.toLocaleLowerCase())
+        .map((template) => ({
+          id: template.id,
+          name: template.name,
+          diagnosisName: template.diagnosis,
+          status: String(template.status || 'DRAFT').replace(/_/g, ' ').toLocaleLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()),
+          appliesToPatients: ['APPROVED', 'ACTIVE'].includes(template.status),
+          medicines: (template.items || []).map((item) => ({
+            name: item.medicationName,
+            dosage: item.dosageFrequency,
+            quantity: item.quantityVolume,
+            durationText: item.duration,
+            instructions: item.instructions,
+            verification: item.verification,
+          })),
+          sourceRowReferences: template.sourceRow ? [`${template.sourceSheet || 'Master'}: row ${template.sourceRow}`] : [],
+        }))
+      : [];
+    const relevantSource = databaseRelevant.length ? databaseRelevant : DOCTOR_CLINICAL_TEMPLATES;
+    const relevant = relevantSource.filter((template) =>
+      template.diagnosisName?.toLocaleLowerCase() === selectedDiagnosis.toLocaleLowerCase()
+    );
+    const favorites = getDoctorTemplateFavoriteIds();
+    const favoriteTemplates = favorites
+      .map((id) => relevant.find((template) => template.id === id))
       .filter(Boolean);
-    templatesTarget.innerHTML = DOCTOR_CLINICAL_TEMPLATES.map((template) => `
-      <button type="button" data-clinical-template="${escapeHtml(template.id)}">${escapeHtml(template.name)}</button>
-      <button type="button" class="doctor-template-favorite" data-clinical-template-favorite="${escapeHtml(template.id)}" aria-label="${favoriteIds.includes(template.id) ? 'Remove template from' : 'Add template to'} favourites">${favoriteIds.includes(template.id) ? '★' : '☆'}</button>
-    `).join('');
+    const favoriteIds = getDoctorTemplateFavoriteIds();
+    templatesTarget.innerHTML = relevant.length
+      ? relevant.map((template) => `
+          <article class="doctor-template-card">
+            <div><b>${escapeHtml(template.name)}</b><small>${escapeHtml(template.diagnosisName)} · ${template.medicines?.length || 0} medicines · ${template.status || 'Draft'}</small></div>
+            <div class="doctor-template-card-actions">
+              <button type="button" class="button button-light button-small" data-clinical-template-preview="${escapeHtml(template.id)}">Preview</button>
+              <button type="button" class="button button-primary button-small" data-clinical-template="${escapeHtml(template.id)}" ${template.appliesToPatients === false ? 'disabled' : ''}>Apply Template</button>
+              <button type="button" class="doctor-template-favorite" data-clinical-template-favorite="${escapeHtml(template.id)}" aria-label="${favoriteIds.includes(template.id) ? 'Remove template from' : 'Add template to'} favourites">${favoriteIds.includes(template.id) ? '★' : '☆'}</button>
+            </div>
+          </article>
+        `).join('')
+      : `<p class="doctor-template-empty">No prescription template exists for ${escapeHtml(selectedDiagnosis)}. <button type="button" class="button button-light button-small" data-create-diagnosis-template>Create Template</button> <span>or use Manual Prescription.</span></p>`;
     favoritesTarget.innerHTML = favoriteTemplates.length
       ? `<span>FAVOURITE TEMPLATES</span>${favoriteTemplates.map((template) =>
         `<button type="button" data-clinical-template="${escapeHtml(template.id)}">${escapeHtml(template.name)}</button>`
@@ -4692,6 +4771,7 @@
   }
 
   function bindDoctorTemplateExcelImports() {
+    if (databaseClinicalTemplates === null && isApiConnected()) void loadDatabaseClinicalTemplateData();
     const templateButton = document.getElementById('importPrescriptionTemplatesButton');
     const templateInput = document.getElementById('prescriptionTemplateExcelInput');
     const bundleButton = document.getElementById('importConsumableBundlesButton');
@@ -4712,6 +4792,8 @@
       try {
         const result = await apiRequest('/clinical-imports/prescription-templates', { method: 'POST', body: form });
         showToast(`Template import complete: ${result.created} created, ${result.unchanged} unchanged.`);
+        databaseClinicalTemplates = null;
+        await loadDatabaseClinicalTemplateData();
       } catch (error) {
         showToast(error.message || 'Unable to import prescription templates.');
       } finally {
@@ -4739,6 +4821,41 @@
     };
   }
 
+  function previewDoctorClinicalTemplate(templateId) {
+    let template = DOCTOR_CLINICAL_TEMPLATES.find((item) => item.id === templateId);
+    if (!template && Array.isArray(databaseClinicalTemplates)) {
+      const databaseTemplate = databaseClinicalTemplates.find((item) => item.id === templateId);
+      if (databaseTemplate) {
+        template = {
+          name: databaseTemplate.name,
+          diagnosisName: databaseTemplate.diagnosis,
+          status: databaseTemplate.status,
+          appliesToPatients: ['APPROVED', 'ACTIVE'].includes(databaseTemplate.status),
+          medicines: (databaseTemplate.items || []).map((item) => ({
+            name: item.medicationName,
+            dosage: item.dosageFrequency,
+            quantity: item.quantityVolume,
+            durationText: item.duration,
+            instructions: item.instructions,
+            verification: item.verification,
+          })),
+        };
+      }
+    }
+    if (!template) return;
+    const medicines = template.medicines || [];
+    const preview = [
+      `${template.name} — ${template.status || 'Draft'}`,
+      `Diagnosis: ${template.diagnosisName}`,
+      medicines.length ? 'Medicines:' : 'No medicines configured.',
+      ...medicines.map((item) =>
+        `• ${item.name} — ${item.dosage || 'Dosage not specified'} — ${item.durationText || (item.durationDays ? `${item.durationDays} days` : 'Duration not specified')} — ${item.quantity || 'Quantity not specified'}${item.instructions ? ` — ${item.instructions}` : ''}`
+      ),
+      template.appliesToPatients === false ? `Verification: ${template.medicines.map((item) => item.verification).filter(Boolean).join('; ')}` : '',
+    ].filter(Boolean).join('\n');
+    window.alert(preview);
+  }
+
   function toggleDoctorTemplateFavorite(templateId) {
     const favorites = getDoctorTemplateFavoriteIds();
     const next = favorites.includes(templateId)
@@ -4750,7 +4867,28 @@
   }
 
   function applyDoctorClinicalTemplate(templateId) {
-    const template = DOCTOR_CLINICAL_TEMPLATES.find((item) => item.id === templateId);
+    let template = DOCTOR_CLINICAL_TEMPLATES.find((item) => item.id === templateId);
+    if (!template && Array.isArray(databaseClinicalTemplates)) {
+      const databaseTemplate = databaseClinicalTemplates.find((item) => item.id === templateId);
+      if (databaseTemplate) {
+        template = {
+          id: databaseTemplate.id,
+          name: databaseTemplate.name,
+          diagnosisName: databaseTemplate.diagnosis,
+          status: ['APPROVED', 'ACTIVE'].includes(databaseTemplate.status) ? 'Approved' : 'Pending Verification',
+          appliesToPatients: ['APPROVED', 'ACTIVE'].includes(databaseTemplate.status),
+          medicines: (databaseTemplate.items || []).map((item) => ({
+            name: item.medicationName,
+            dosage: item.dosageFrequency,
+            quantity: item.quantityVolume,
+            durationText: item.duration,
+            instructions: item.instructions,
+            verification: item.verification,
+          })),
+          investigations: [],
+        };
+      }
+    }
     if (!template) {
       showToast('Clinical template not found.');
       return;
@@ -8527,6 +8665,9 @@
   }
 
   const CLINICAL_DIAGNOSIS_CATALOG = [
+    { code: 'R50.9', name: 'Viral Fever', system: 'ICD-10', aliases: ['viral', 'fev', 'fever'] },
+    { code: 'K29.70', name: 'Acute Gastritis', system: 'ICD-10', aliases: ['gas', 'gastritis', 'stomach'] },
+    { code: 'N39.0', name: 'UTI', system: 'ICD-10', aliases: ['uti', 'urinary tract infection', 'urinary infection'] },
     { code: '1C110', name: 'Bacterial meningitis', system: 'ICD-11' },
     { code: 'I10', name: 'Essential hypertension', system: 'ICD-10' },
     { code: 'E11.9', name: 'Type 2 diabetes mellitus', system: 'ICD-10' },
@@ -8573,7 +8714,8 @@
     const matches = CLINICAL_DIAGNOSIS_CATALOG.filter((diagnosis) =>
       !query ||
       diagnosis.name.toLocaleLowerCase().includes(query) ||
-      diagnosis.code.toLocaleLowerCase().includes(query)
+      diagnosis.code.toLocaleLowerCase().includes(query) ||
+      (diagnosis.aliases || []).some((alias) => alias.toLocaleLowerCase().includes(query))
     ).slice(0, 8);
     results.innerHTML = matches.length
       ? matches.map((diagnosis) => `
@@ -8592,6 +8734,7 @@
     row.querySelector('[name="diagnosisName"]').value = diagnosis.name;
     row.querySelector('[name="diagnosisIcd"]').value = diagnosis.code;
     row.querySelector('.clinical-diagnosis-results').classList.add('hidden');
+    renderDoctorClinicalTemplates();
   }
 
   function saveLocalConsultationPrescription(patientId, payload) {
@@ -15177,6 +15320,7 @@
     const input = event.target;
     if (input.matches('.clinical-diagnosis-row [name="diagnosisName"], .clinical-diagnosis-row [name="diagnosisIcd"]')) {
       renderClinicalDiagnosisSuggestions(input);
+      if (input.matches('[name="diagnosisName"]')) renderDoctorClinicalTemplates();
       return;
     }
     const row = input.closest('.rx-medication-row');
@@ -15263,6 +15407,10 @@
     }
     if (target.matches('[data-clinical-template]')) {
       applyDoctorClinicalTemplate(target.dataset.clinicalTemplate);
+      return;
+    }
+    if (target.matches('[data-clinical-template-preview]')) {
+      previewDoctorClinicalTemplate(target.dataset.clinicalTemplatePreview);
       return;
     }
     if (target.matches('[data-clinical-template-favorite]')) {

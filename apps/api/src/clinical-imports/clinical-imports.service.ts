@@ -8,6 +8,61 @@ import { PrismaService } from '../prisma/prisma.service';
 export class ClinicalImportsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async listDiagnoses(user: AuthenticatedUser) {
+    const diagnoses = await this.prisma.diagnosis.findMany({
+      where: { clinicId: user.clinicId, active: true },
+      include: { aliases: true },
+      orderBy: { name: 'asc' },
+    });
+    if (diagnoses.length) return diagnoses;
+    const defaults = [
+      { name: 'Viral Fever', icdCode: 'R50.9', aliases: ['Viral', 'Fev', 'Fever'] },
+      { name: 'Acute Gastritis', icdCode: 'K29.70', aliases: ['Gastritis', 'Gas'] },
+      { name: 'UTI', icdCode: 'N39.0', aliases: ['Urinary Tract Infection', 'Urinary infection'] },
+    ];
+    await this.prisma.$transaction(async (transaction) => {
+      for (const diagnosis of defaults) {
+        await transaction.diagnosis.create({
+          data: {
+            clinicId: user.clinicId,
+            name: diagnosis.name,
+            icdCode: diagnosis.icdCode,
+            aliases: {
+              create: diagnosis.aliases.map((alias) => ({ clinicId: user.clinicId, alias })),
+            },
+          },
+        });
+      }
+    });
+    return this.prisma.diagnosis.findMany({
+      where: { clinicId: user.clinicId, active: true },
+      include: { aliases: true },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async createDiagnosis(user: AuthenticatedUser, body: { name: string; icdCode?: string; aliases?: string[] }) {
+    const name = String(body.name || '').trim();
+    if (!name) throw new BadRequestException('Diagnosis name is required.');
+    const aliases = [...new Set((body.aliases || []).map((alias) => String(alias).trim()).filter(Boolean))];
+    try {
+      return await this.prisma.diagnosis.create({
+        data: {
+          clinicId: user.clinicId,
+          name,
+          icdCode: body.icdCode?.trim() || null,
+          aliases: { create: aliases.map((alias) => ({ clinicId: user.clinicId, alias })) },
+        },
+        include: { aliases: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new BadRequestException('A diagnosis with this name already exists.');
+      }
+      throw error;
+    }
+  }
+
   listTemplates(user: AuthenticatedUser) {
     return this.prisma.prescriptionTemplate.findMany({
       where: { clinicId: user.clinicId },
@@ -154,9 +209,15 @@ export class ClinicalImportsService {
   async approveTemplate(user: AuthenticatedUser, id: string) {
     const template = await this.prisma.prescriptionTemplate.findFirst({
       where: { id, clinicId: user.clinicId },
+      include: { items: true },
     });
     if (!template) throw new NotFoundException('Prescription template not found.');
     if (template.diagnosis === 'UTI') throw new BadRequestException('UTI templates require verification before approval.');
+    if (template.items.some((item) =>
+      String(item.duration || '').toLocaleLowerCase().includes('as directed')
+    )) {
+      throw new BadRequestException('Acute Gastritis Templates 5 and 6 require doctor-confirmed durations before approval.');
+    }
     return this.prisma.prescriptionTemplate.update({
       where: { id },
       data: { status: 'APPROVED', approvedById: user.sub, approvedAt: new Date() },

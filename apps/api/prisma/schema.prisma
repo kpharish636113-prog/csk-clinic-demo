@@ -390,6 +390,7 @@ model Clinic {
   notifications             Notification[]
   prescriptionTemplates     PrescriptionTemplate[]
   consumableBundles         ConsumableBundle[]
+  diagnoses                 Diagnosis[]
   formOptions               ClinicFormOption[]
 }
 
@@ -1643,6 +1644,34 @@ model PrescriptionDispense {
   @@unique([clinicId, id])
   @@unique([clinicId, stockMovementId])
   @@index([clinicId, prescriptionMedicationId, createdAt])
+}
+
+model Diagnosis {
+  id           String            @id @default(uuid()) @db.Uuid
+  clinicId     String            @db.Uuid
+  name         String
+  icdCode      String?
+  active       Boolean           @default(true)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  aliases      DiagnosisAlias[]
+  clinic       Clinic            @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, id])
+  @@unique([clinicId, name])
+  @@index([clinicId, active, name])
+}
+
+model DiagnosisAlias {
+  id          String    @id @default(uuid()) @db.Uuid
+  clinicId    String    @db.Uuid
+  diagnosisId String    @db.Uuid
+  alias       String
+  createdAt   DateTime  @default(now())
+  diagnosis   Diagnosis @relation(fields: [clinicId, diagnosisId], references: [clinicId, id], onDelete: Cascade)
+
+  @@unique([clinicId, diagnosisId, alias])
+  @@index([clinicId, alias])
 }
 
 model PrescriptionTemplate {
