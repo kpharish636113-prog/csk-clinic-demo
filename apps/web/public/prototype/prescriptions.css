@@ -44,6 +44,31 @@
   font-size: 16px;
 }
 
+.doctor-applied-template-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0;
+  padding: 9px 11px;
+  border: 1px solid #bcded8;
+  border-radius: 8px;
+  background: #effaf8;
+  color: #245c55;
+  font-size: 11px;
+}
+
+.doctor-applied-template-summary.hidden {
+  display: none;
+}
+
+.rx-row-newly-applied {
+  outline: 2px solid #087c69;
+  outline-offset: -2px;
+  background: #effaf8;
+  transition: outline-color 0.2s ease, background 0.2s ease;
+}
+
 .prescription-filter-panel {
   display: grid;
   grid-template-columns: minmax(260px, 1fr) 150px 150px minmax(120px, auto) auto;

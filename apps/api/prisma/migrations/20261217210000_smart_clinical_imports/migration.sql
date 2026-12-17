@@ -88,3 +88,16 @@ CREATE TABLE "ConsumableBundleItem" (
 
 CREATE UNIQUE INDEX "ConsumableBundleItem_clinicId_id_key" ON "ConsumableBundleItem"("clinicId", "id");
 CREATE INDEX "ConsumableBundleItem_clinicId_bundleId_sortOrder_idx" ON "ConsumableBundleItem"("clinicId", "bundleId", "sortOrder");
+
+ALTER TABLE "PrescriptionTemplate" ADD COLUMN "investigations" JSONB;
+ALTER TABLE "PrescriptionTemplate" ADD COLUMN "clinicalAdvice" TEXT;
+ALTER TABLE "PrescriptionTemplate" ADD COLUMN "dietaryAdvice" TEXT;
+ALTER TABLE "PrescriptionTemplate" ADD COLUMN "followUpInstructions" TEXT;
+
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "itemType" TEXT NOT NULL DEFAULT 'MEDICINE';
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "strength" TEXT;
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "dose" TEXT;
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "route" TEXT;
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "frequency" TEXT;
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "foodTiming" TEXT;
+ALTER TABLE "PrescriptionTemplateItem" ADD COLUMN "medicineId" UUID;

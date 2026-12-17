@@ -63,6 +63,42 @@ export class ClinicalImportsService {
     }
   }
 
+  async importDiagnoses(user: AuthenticatedUser, file?: Express.Multer.File) {
+    if (!file?.buffer) throw new BadRequestException('Diagnosis classification file is required.');
+    const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: false });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    if (!sheet) throw new BadRequestException('The diagnosis file has no worksheet.');
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+    let created = 0;
+    let unchanged = 0;
+    for (const row of rows) {
+      const name = String(row.name || row.Name || row['Diagnosis Name'] || row.diagnosis || '').trim();
+      const icdCode = String(row.code || row.Code || row['ICD Code'] || row.icdCode || '').trim() || null;
+      const system = String(row.system || row.System || row.classification || 'ICD').trim();
+      const releaseVersion = String(row.release || row.Release || row['Release Version'] || '').trim() || null;
+      if (!name) continue;
+      const existing = await this.prisma.diagnosis.findFirst({
+        where: { clinicId: user.clinicId, name },
+        select: { id: true },
+      });
+      if (existing) {
+        unchanged += 1;
+        continue;
+      }
+      await this.prisma.diagnosis.create({
+        data: {
+          clinicId: user.clinicId,
+          name,
+          icdCode,
+          system,
+          releaseVersion,
+        },
+      });
+      created += 1;
+    }
+    return { created, unchanged, evaluated: rows.length };
+  }
+
   listTemplates(user: AuthenticatedUser) {
     return this.prisma.prescriptionTemplate.findMany({
       where: { clinicId: user.clinicId },

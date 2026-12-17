@@ -38,6 +38,16 @@ export class ClinicalImportsController {
     return this.imports.createDiagnosis(user, body);
   }
 
+  @Post('diagnoses/import')
+  @Roles(...TEMPLATE_ADMINS)
+  @UseInterceptors(FileInterceptor('file'))
+  importDiagnoses(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.imports.importDiagnoses(user, file);
+  }
+
   @Get('templates')
   @Roles(...TEMPLATE_ADMINS)
   listTemplates(@CurrentUser() user: AuthenticatedUser) {

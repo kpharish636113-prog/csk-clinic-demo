@@ -1651,6 +1651,8 @@ model Diagnosis {
   clinicId     String            @db.Uuid
   name         String
   icdCode      String?
+  system       String            @default("CLINIC")
+  releaseVersion String?
   active       Boolean           @default(true)
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
@@ -1687,6 +1689,10 @@ model PrescriptionTemplate {
   sourceSheet    String?
   sourceRow      Int?
   sourceNote     String?
+  investigations Json?
+  clinicalAdvice String?
+  dietaryAdvice  String?
+  followUpInstructions String?
   createdById    String                    @db.Uuid
   approvedById   String?                   @db.Uuid
   approvedAt     DateTime?
@@ -1711,6 +1717,13 @@ model PrescriptionTemplateItem {
   duration       String?
   instructions   String?
   verification   String?
+  itemType       String               @default("MEDICINE")
+  strength       String?
+  dose           String?
+  route          String?
+  frequency      String?
+  foodTiming     String?
+  medicineId     String?              @db.Uuid
   sourceRow      Int?
   createdAt      DateTime             @default(now())
   template       PrescriptionTemplate @relation(fields: [clinicId, templateId], references: [clinicId, id], onDelete: Cascade)

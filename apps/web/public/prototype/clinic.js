@@ -4431,6 +4431,20 @@
     }
   }
 
+  function classifyDoctorInventoryProduct(medicine) {
+    const text = [medicine.category, medicine.name, medicine.brand, medicine.productSize]
+      .filter(Boolean).join(' ').toLocaleLowerCase();
+    if (/(syringe|needle|bandage|dressing|cannula|iv set|sv set|gauze|fixation|consumable|disposable)/i.test(text)) return 'Consumables';
+    if (/(iv fluid|intravenous|normal saline|\bnss?\b|\brl\b|\bdns\b|\bd25\b)/i.test(text)) return 'IV Fluids';
+    if (/(injection|inj\.?|ampoule|vial|aq inj)/i.test(text)) return 'Injections';
+    if (/(cream|ointment|gel|lotion|topical)/i.test(text)) return 'Topical';
+    if (/(inhaler|nebul|respules|puff)/i.test(text)) return 'Inhalers';
+    if (/(syrup|suspension|drops|oral liquid)/i.test(text)) return 'Syrups';
+    if (/(capsule|\bcap\b)/i.test(text)) return 'Capsules';
+    if (/(tablet|\btab\b)/i.test(text)) return 'Tablets';
+    return 'Other medicines';
+  }
+
   function renderDoctorFavoriteMedicines() {
     const target = document.getElementById('doctorFavoriteMedicines');
     if (!target) return;
@@ -4438,14 +4452,19 @@
     const favoriteMedicines = favorites
       .map((id) => data.medicines.find((medicine) => medicine.id === id && medicine.active !== false))
       .filter(Boolean);
+    const oralCategories = new Set(['Tablets', 'Capsules', 'Syrups', 'Topical', 'Inhalers', 'Other medicines']);
+    const oralFavorites = favoriteMedicines.filter((medicine) => oralCategories.has(classifyDoctorInventoryProduct(medicine)));
+    const oralInventory = data.medicines.filter((medicine) =>
+      medicine.active !== false && oralCategories.has(classifyDoctorInventoryProduct(medicine))
+    );
     const suggested = favoriteMedicines.length
-      ? favoriteMedicines
-      : data.medicines
+      ? oralFavorites
+      : oralInventory
         .filter((medicine) => medicine.active !== false)
         .sort((left, right) => left.name.localeCompare(right.name))
         .slice(0, 6);
     target.innerHTML = suggested.length
-      ? `<span>${favoriteMedicines.length ? 'FAVOURITES' : 'QUICK MEDICINES'}</span>${suggested.map((medicine) =>
+      ? `<span>${oralFavorites.length ? 'FAVOURITES' : 'QUICK MEDICINES'}</span>${suggested.map((medicine) =>
         `<button type="button" data-rx-favorite-quick="${escapeHtml(medicine.id)}">${escapeHtml(medicine.name)} · ${money(medicine.price)}</button>`
       ).join('')}`
       : '';
@@ -4684,6 +4703,16 @@
       ]);
       databaseClinicalTemplates = templates;
       databaseClinicalDiagnoses = diagnoses;
+      (diagnoses || []).forEach((diagnosis) => {
+        if (!CLINICAL_DIAGNOSIS_CATALOG.some((item) => item.code === diagnosis.icdCode && item.name === diagnosis.name)) {
+          CLINICAL_DIAGNOSIS_CATALOG.push({
+            code: diagnosis.icdCode || '',
+            name: diagnosis.name,
+            system: diagnosis.system || 'ICD',
+            aliases: (diagnosis.aliases || []).map((item) => item.alias),
+          });
+        }
+      });
       window.databaseClinicalBundles = bundles;
       renderDoctorClinicalTemplates();
     } catch (error) {
@@ -4694,11 +4723,13 @@
   function renderDoctorClinicalTemplates() {
     const templatesTarget = document.getElementById('doctorClinicalTemplates');
     const favoritesTarget = document.getElementById('doctorTemplateFavorites');
+    const templateSection = document.getElementById('doctorDiagnosisTemplateSection');
     if (!templatesTarget || !favoritesTarget) return;
     const diagnosisInput = document.querySelector('.clinical-diagnosis-row [name="diagnosisName"]');
     const diagnosisName = String(diagnosisInput?.value || '').trim();
     if (!diagnosisName) {
       activeDoctorDiagnosisName = '';
+      templateSection?.classList.add('hidden');
       templatesTarget.innerHTML = '<p class="doctor-template-empty">Select a diagnosis to view relevant prescription templates.</p>';
       favoritesTarget.innerHTML = '';
       bindDoctorTemplateExcelImports();
@@ -4711,6 +4742,7 @@
       (item.aliases || []).some((alias) => alias.toLocaleLowerCase() === normalized)
     );
     const selectedDiagnosis = aliasMatch?.name || diagnosisName;
+    templateSection?.classList.remove('hidden');
     if (activeDoctorDiagnosisName && activeDoctorDiagnosisName !== selectedDiagnosis) {
       const hasAppliedItems = [...document.querySelectorAll('.rx-medication-row')].some((row) =>
         row.querySelector('[name="name"]')?.value.trim()
@@ -4730,7 +4762,7 @@
           diagnosisName: template.diagnosis,
           status: String(template.status || 'DRAFT').replace(/_/g, ' ').toLocaleLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()),
           appliesToPatients: ['APPROVED', 'ACTIVE'].includes(template.status),
-          medicines: (template.items || []).map((item) => ({
+          medicines: (template.items || []).filter((item) => String(item.itemType || 'MEDICINE') === 'MEDICINE').map((item) => ({
             name: item.medicationName,
             dosage: item.dosageFrequency,
             quantity: item.quantityVolume,
@@ -4738,6 +4770,8 @@
             instructions: item.instructions,
             verification: item.verification,
           })),
+          injections: (template.items || []).filter((item) => String(item.itemType || '').toUpperCase() === 'INJECTION'),
+          ivFluids: (template.items || []).filter((item) => String(item.itemType || '').toUpperCase() === 'IV_FLUID'),
           sourceRowReferences: template.sourceRow ? [`${template.sourceSheet || 'Master'}: row ${template.sourceRow}`] : [],
         }))
       : [];
@@ -4753,7 +4787,7 @@
     templatesTarget.innerHTML = relevant.length
       ? relevant.map((template) => `
           <article class="doctor-template-card">
-            <div><b>${escapeHtml(template.name)}</b><small>${escapeHtml(template.diagnosisName)} · ${template.medicines?.length || 0} medicines · ${template.status || 'Draft'}</small></div>
+            <div><b>${escapeHtml(template.name)}</b><small>${escapeHtml(template.diagnosisName)} · ${template.medicines?.length || 0} medicines · ${template.injections?.length || 0} injections · ${template.ivFluids?.length || 0} IV fluids · ${template.status || 'Draft'}</small></div>
             <div class="doctor-template-card-actions">
               <button type="button" class="button button-light button-small" data-clinical-template-preview="${escapeHtml(template.id)}">Preview</button>
               <button type="button" class="button button-primary button-small" data-clinical-template="${escapeHtml(template.id)}" ${template.appliesToPatients === false ? 'disabled' : ''}>Apply Template</button>
@@ -4831,9 +4865,10 @@
           diagnosisName: databaseTemplate.diagnosis,
           status: databaseTemplate.status,
           appliesToPatients: ['APPROVED', 'ACTIVE'].includes(databaseTemplate.status),
-          medicines: (databaseTemplate.items || []).map((item) => ({
+          medicines: (databaseTemplate.items || []).filter((item) => String(item.itemType || 'MEDICINE') === 'MEDICINE').map((item) => ({
             name: item.medicationName,
-            dosage: item.dosageFrequency,
+            dosage: item.dose || (item.quantityVolume && !/\b(?:tab|cap|ml|packet)\b/i.test(item.quantityVolume) ? item.quantityVolume : ''),
+            frequency: item.frequency || (/^[-\d]+(?:-[\d]+)+$/.test(String(item.dosageFrequency || '').trim()) ? item.dosageFrequency : ''),
             quantity: item.quantityVolume,
             durationText: item.duration,
             instructions: item.instructions,
@@ -4851,9 +4886,20 @@
       ...medicines.map((item) =>
         `• ${item.name} — ${item.dosage || 'Dosage not specified'} — ${item.durationText || (item.durationDays ? `${item.durationDays} days` : 'Duration not specified')} — ${item.quantity || 'Quantity not specified'}${item.instructions ? ` — ${item.instructions}` : ''}`
       ),
+      ...(template.injections || []).length ? ['Injections:', ...(template.injections || []).map((item) => `• ${item.name || item.medicationName} — ${item.strength || item.dose || ''}`)] : [],
+      ...(template.ivFluids || []).length ? ['IV fluids:', ...(template.ivFluids || []).map((item) => `• ${item.name || item.medicationName || item.type || ''}`)] : [],
       template.appliesToPatients === false ? `Verification: ${template.medicines.map((item) => item.verification).filter(Boolean).join('; ')}` : '',
     ].filter(Boolean).join('\n');
     window.alert(preview);
+  }
+
+  function updateConditionalPrescriptionSections() {
+    const injectionRows = document.querySelectorAll('[data-rx-rows="injections"] .rx-medication-row').length;
+    const injectionTable = document.querySelector('[data-rx-rows="injections"]')?.closest('.rx-entry-table-wrap');
+    if (injectionTable) injectionTable.classList.toggle('hidden', injectionRows === 0);
+    const ivRows = document.querySelectorAll('#ivFluidRows .rx-structured-row').length;
+    const ivDetails = document.querySelector('#ivFluidRows')?.closest('details');
+    if (ivDetails) ivDetails.classList.toggle('hidden', ivRows === 0);
   }
 
   function toggleDoctorTemplateFavorite(templateId) {
@@ -4877,15 +4923,34 @@
           diagnosisName: databaseTemplate.diagnosis,
           status: ['APPROVED', 'ACTIVE'].includes(databaseTemplate.status) ? 'Approved' : 'Pending Verification',
           appliesToPatients: ['APPROVED', 'ACTIVE'].includes(databaseTemplate.status),
-          medicines: (databaseTemplate.items || []).map((item) => ({
+          medicines: (databaseTemplate.items || []).filter((item) => String(item.itemType || 'MEDICINE') === 'MEDICINE').map((item) => ({
             name: item.medicationName,
-            dosage: item.dosageFrequency,
+            dosage: item.dose || (/^[-\d]+(?:-[\d]+)+$/.test(String(item.dosageFrequency || '').trim()) ? '' : String(item.dosageFrequency || '').trim()),
+            frequency: item.frequency || (/^[-\d]+(?:-[\d]+)+$/.test(String(item.dosageFrequency || '').trim()) ? item.dosageFrequency : ''),
             quantity: item.quantityVolume,
             durationText: item.duration,
             instructions: item.instructions,
             verification: item.verification,
           })),
-          investigations: [],
+          injections: (databaseTemplate.items || []).filter((item) => String(item.itemType || '').toUpperCase() === 'INJECTION').map((item) => ({
+            name: item.medicationName,
+            strength: item.strength,
+            dosage: item.dose,
+            route: item.route,
+            frequency: item.frequency,
+            durationDays: /^(\d+)/.test(String(item.duration || '')) ? Number(String(item.duration).match(/^(\d+)/)[1]) : null,
+            quantity: item.quantityVolume,
+            instructions: item.instructions,
+          })),
+          ivFluids: (databaseTemplate.items || []).filter((item) => String(item.itemType || '').toUpperCase() === 'IV_FLUID').map((item) => ({
+            type: item.medicationName,
+            quantityMl: item.quantityVolume,
+            instructions: item.instructions,
+          })),
+          investigations: Array.isArray(databaseTemplate.investigations) ? databaseTemplate.investigations : [],
+          advice: databaseTemplate.clinicalAdvice || '',
+          dietaryAdvice: databaseTemplate.dietaryAdvice || '',
+          followUpInstructions: databaseTemplate.followUpInstructions || '',
         };
       }
     }
@@ -4914,6 +4979,9 @@
         return;
       }
       template.medicines.forEach((item) => {
+        const duplicate = [...document.querySelectorAll('[data-rx-rows="tablets"] .rx-medication-row')]
+          .some((row) => row.querySelector('[name="name"]')?.value.trim().toLocaleLowerCase() === String(item.name || '').trim().toLocaleLowerCase());
+        if (duplicate) return;
         item.durationDays = Number.parseInt(duration, 10) || null;
         item.durationText = duration.trim();
       });
@@ -4929,6 +4997,7 @@
     setField('clinicalObservations', template.observations);
     setField('advice', template.advice);
     setField('dietaryAdvice', template.dietaryAdvice);
+    setField('followUpInstructions', template.followUpInstructions);
     const statusButton = document.querySelector('[data-clinical-menu="diagnosisStatus"]');
     if (statusButton && statusButton.textContent.trim() === 'Provisional') {
       statusButton.textContent = template.status;
@@ -4955,22 +5024,65 @@
         if (severityButton) severityButton.textContent = severity || 'Mild';
       });
     }
+    const existingRows = [...document.querySelectorAll('[data-rx-rows="tablets"] .rx-medication-row')];
+    if (existingRows.length && window.confirm('Replace the existing tablet draft with this template? Choose Cancel to append the template instead.')) {
+      document.querySelector('[data-rx-rows="tablets"]')?.replaceChildren();
+    }
     template.medicines.forEach((item) => {
       const inventory = data.medicines.find((medicine) =>
         medicine.active !== false && medicine.name.toLocaleLowerCase().includes(item.name.toLocaleLowerCase())
       );
+      const durationMatch = /^(\d+)/.exec(String(item.durationText || item.durationDays || '').trim());
+      const durationDays = item.durationDays || (durationMatch ? Number(durationMatch[1]) : null);
+      const frequency = item.frequency || item.dosageFrequency || (/^[\d-]+$/.test(String(item.dosage || '').trim()) ? item.dosage : '');
       addPrescriptionMedicationRow('tablets', {
         ...(inventory ? { medicineId: inventory.id } : {}),
         name: item.name,
         genericName: item.name,
-        dosage: item.dosage,
-        frequency: item.frequency,
-        durationDays: item.durationDays,
+        dosage: item.dosage || item.quantity || '',
+        frequency,
+        durationDays,
         instructions: item.instructions,
         foodTiming: item.foodTiming,
       }, !inventory);
     });
+    (template.injections || []).forEach((item) => {
+      const inventory = data.medicines.find((medicine) =>
+        medicine.active !== false
+        && ['injection', 'inj', 'vial', 'ampoule'].some((token) => classifyDoctorInventoryProduct(medicine).includes('Injection'))
+        && medicine.name.toLocaleLowerCase().includes(String(item.name || '').toLocaleLowerCase())
+      );
+      addPrescriptionMedicationRow('injections', {
+        ...(inventory ? { medicineId: inventory.id } : {}),
+        name: item.name,
+        strength: item.strength || inventory?.productSize || '',
+        dosage: item.dosage,
+        route: item.route,
+        frequency: item.frequency,
+        durationDays: item.durationDays,
+        quantity: item.quantity,
+        instructions: item.instructions,
+      }, !inventory);
+    });
+    (template.ivFluids || []).forEach((item) => addPrescriptionFluidRow({
+      type: ['RL', 'NS', '25D', 'DNS'].includes(item.type) ? item.type : 'Other',
+      quantityMl: item.quantityMl,
+      instructions: item.instructions,
+    }));
+    updateConditionalPrescriptionSections();
     template.investigations.forEach((item) => addPrescriptionInvestigationRow(item));
+    const medicineCount = document.querySelectorAll('[data-rx-rows="tablets"] .rx-medication-row').length;
+    const injectionCount = document.querySelectorAll('[data-rx-rows="injections"] .rx-medication-row').length;
+    const summary = document.getElementById('doctorAppliedTemplateSummary');
+    if (summary) {
+      summary.classList.remove('hidden');
+      summary.innerHTML = `<b>Applied template:</b> ${escapeHtml(template.name)} · <span>${medicineCount} medicine${medicineCount === 1 ? '' : 's'} · ${injectionCount} injection${injectionCount === 1 ? '' : 's'}</span><button type="button" class="button button-light button-small" data-consultation-tab="clinical">Back to Clinical</button>`;
+    }
+    setConsultationWorkspaceTab('prescription');
+    requestAnimationFrame(() => {
+      document.querySelector('[data-rx-rows="tablets"]')?.closest('.rx-entry-table-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.querySelector('[data-rx-rows="tablets"] .rx-medication-row:last-child')?.classList.add('rx-row-newly-applied');
+    });
     consultationPrescriptionHasChanges = true;
     consultationReviewAcknowledged = false;
     scheduleConsultationDraftSave();
@@ -7572,6 +7684,7 @@
   }
 
   function setConsultationWorkspaceTab(tabName) {
+    if (typeof updateConditionalPrescriptionSections === 'function') updateConditionalPrescriptionSections();
     document.querySelectorAll('[data-consultation-tab]').forEach((tab) => {
       const selected = tab.dataset.consultationTab === tabName;
       tab.classList.toggle('active', selected);
@@ -8395,10 +8508,15 @@
     const list = row.querySelector('.rx-medicine-autocomplete');
     const query = input.value.trim().toLowerCase();
     const catalog = getPrescriptionMedicineCatalog();
-    const matches = catalog.filter((medicine) =>
-      [medicine.name, medicine.brand, medicine.manufacturer, medicine.category, medicine.productSize]
-        .some((value) => String(value || '').toLowerCase().includes(query))
-    ).slice(0, 30);
+    const section = row.dataset.rxSection || (row.closest('[data-rx-rows="injections"]') ? 'injections' : 'tablets');
+    const matches = catalog.filter((medicine) => {
+      const category = classifyDoctorInventoryProduct(medicine);
+      if (section === 'injections' && category !== 'Injections') return false;
+      if (section === 'tablets' && ['Injections', 'IV Fluids', 'Consumables'].includes(category)) return false;
+      if (section === 'nebulizations' && category !== 'Inhalers') return false;
+      return [medicine.name, medicine.brand, medicine.manufacturer, medicine.category, medicine.productSize]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+    }).slice(0, 30);
     if (!showAll && !query) {
       list.replaceChildren();
       list.classList.add('hidden');
@@ -8520,10 +8638,14 @@
       results.innerHTML = '<span class="muted" role="status">Type at least two characters to search medicines.</span>';
       return;
     }
-    const matches = getPrescriptionMedicineCatalog().filter((medicine) =>
-      [medicine.name, medicine.brand, medicine.manufacturer, medicine.category]
-        .some((value) => String(value || '').toLowerCase().includes(query))
-    ).slice(0, 30);
+    const matches = getPrescriptionMedicineCatalog().filter((medicine) => {
+      const category = classifyDoctorInventoryProduct(medicine);
+      if (section === 'injections' && category !== 'Injections') return false;
+      if (section === 'tablets' && ['Injections', 'IV Fluids', 'Consumables'].includes(category)) return false;
+      if (section === 'nebulizations' && category !== 'Inhalers') return false;
+      return [medicine.name, medicine.brand, medicine.manufacturer, medicine.category]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+    }).slice(0, 30);
     results.innerHTML = matches.map((medicine) => `<button type="button" ${medicine.id
       ? `data-rx-add-medicine="${escapeHtml(medicine.id)}"`
       : `data-rx-add-catalog="${escapeHtml(encodeURIComponent(medicine.catalogKey))}"`} data-rx-section="${escapeHtml(section)}">
@@ -15999,6 +16121,8 @@
       row?.querySelectorAll('input').forEach((input) => { input.value = ''; });
       const status = row?.querySelector('[data-clinical-menu="diagnosisStatus"]');
       if (status) status.textContent = 'Provisional';
+      activeDoctorDiagnosisName = '';
+      renderDoctorClinicalTemplates();
       return;
     }
     if (target.matches('[data-add-symptom]')) {
@@ -16015,6 +16139,7 @@
         clone.querySelector('[data-clinical-menu="diagnosisStatus"]').textContent = 'Provisional';
         clone.querySelector('.clinical-diagnosis-results').classList.add('hidden');
         row.after(clone);
+        renderDoctorClinicalTemplates();
       }
       return;
     }

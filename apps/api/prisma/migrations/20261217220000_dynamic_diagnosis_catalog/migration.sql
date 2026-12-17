@@ -26,3 +26,6 @@ CREATE TABLE "DiagnosisAlias" (
 
 CREATE UNIQUE INDEX "DiagnosisAlias_clinicId_diagnosisId_alias_key" ON "DiagnosisAlias"("clinicId", "diagnosisId", "alias");
 CREATE INDEX "DiagnosisAlias_clinicId_alias_idx" ON "DiagnosisAlias"("clinicId", "alias");
+
+ALTER TABLE "Diagnosis" ADD COLUMN "system" TEXT NOT NULL DEFAULT 'CLINIC';
+ALTER TABLE "Diagnosis" ADD COLUMN "releaseVersion" TEXT;

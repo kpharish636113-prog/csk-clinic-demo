@@ -1284,17 +1284,6 @@
           </nav>
           <div class="consultation-workspace-panel" data-consultation-panel="clinical">
           <section class="rx-form-section">
-            <div class="doctor-template-bar">
-              <span>CLINICAL TEMPLATES</span>
-              <div id="doctorClinicalTemplates" aria-label="Clinical templates"></div>
-              <div id="doctorTemplateFavorites" aria-label="Favourite clinical templates"></div>
-              <div class="doctor-template-imports">
-                <button type="button" class="button button-light button-small" id="importPrescriptionTemplatesButton">Import prescription Excel</button>
-                <input type="file" accept=".xlsx,.xls" class="hidden" id="prescriptionTemplateExcelInput" />
-                <button type="button" class="button button-light button-small" id="importConsumableBundlesButton">Import consumables Excel</button>
-                <input type="file" accept=".xlsx,.xls" class="hidden" id="consumableBundleExcelInput" />
-              </div>
-            </div>
             <div class="form-grid consultation-meta-fields">
               <label>Consultation date<input name="visitDate" type="date" /></label>
               <label>Doctor name<input name="doctorName" minlength="2" maxlength="160" /></label>
@@ -1361,6 +1350,11 @@
                 <button type="button" class="clinical-icon-button" data-clear-diagnosis aria-label="Clear diagnosis">×</button>
               </div>
               <button type="button" class="clinical-add-button" data-add-diagnosis>＋ Add diagnosis</button>
+              <section class="doctor-template-bar" id="doctorDiagnosisTemplateSection" aria-label="Diagnosis-specific clinical templates">
+                <span>RELEVANT CLINICAL TEMPLATES</span>
+                <div id="doctorClinicalTemplates" aria-label="Clinical templates"></div>
+                <div id="doctorTemplateFavorites" aria-label="Favourite clinical templates"></div>
+              </section>
             </section>
           </section>
           </div>
@@ -1373,6 +1367,7 @@
               <button type="button" id="quickAddInvestigation">＋ Investigation</button>
               <button type="button" data-consultation-tab="advice">＋ Advice</button>
             </div>
+            <div class="doctor-applied-template-summary hidden" id="doctorAppliedTemplateSummary" aria-live="polite"></div>
             <div class="doctor-favorite-medicines" id="doctorFavoriteMedicines" aria-label="Frequent medicines"></div>
             <div class="doctor-common-investigations" aria-label="Common investigations">
               <span>COMMON TESTS</span>
