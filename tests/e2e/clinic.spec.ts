@@ -1,2861 +1,1939 @@
-import { readFile } from 'node:fs/promises';
-import { expect, test, type Route } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 
-test.beforeEach(async ({ page }) => {
-  await page.goto('/index.html');
-  await page.evaluate(() => localStorage.clear());
-  await page.reload();
-});
-
-test('overview navigation and patient registration work', async ({ page }) => {
-  await expect(page.getByRole('heading', { name: /Good morning/ })).toBeVisible();
-  await page.getByRole('button', { name: '＋ Register patient' }).click();
-  await expect(page.getByRole('heading', { name: 'Register patient' })).toBeVisible();
-
-  await page.locator('#patientForm [name="firstName"]').fill('E2E History Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000099');
-  await page.locator('#patientForm [name="dob"]').fill('1992-05-10');
-  await page.locator('#patientForm [name="gender"]').selectOption('Female');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await expect(page.locator('#patientsTable').getByText('E2E History Patient')).toBeVisible();
-});
-
-test('sidebar collapses, expands, and remembers its state in both app copies', async ({ page }) => {
-  for (const path of ['/index.html', '/apps/web/public/prototype/index.html']) {
-    await page.goto(path);
-    await page.evaluate(() => localStorage.removeItem('csk-clinic-sidebar-collapsed-v1'));
-    await page.reload();
-
-    const sidebar = page.locator('#sidebar');
-    const main = page.locator('.main');
-    const expandedWidth = await sidebar.evaluate((element) => getComputedStyle(element).width);
-    await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toHaveAttribute('aria-expanded', 'true');
-
-    await page.getByRole('button', { name: 'Collapse sidebar' }).click();
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false');
-    await expect(sidebar).toHaveCSS('width', '76px');
-    await expect(main).toHaveCSS('margin-left', '76px');
-
-    await page.reload();
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
-    await expect(sidebar).toHaveCSS('width', '76px');
-    await page.getByRole('button', { name: 'Expand sidebar' }).click();
-    await expect(sidebar).toHaveCSS('width', expandedWidth);
-    await expect(main).toHaveCSS('margin-left', expandedWidth);
-
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.locator('#sidebarToggle')).toBeHidden();
-    await expect(page.locator('#mobileMenu')).toBeVisible();
-    await page.locator('#mobileMenu').click();
-    await expect(sidebar).toHaveClass(/open/);
-    await page.locator('#sidebar .nav-link[data-section="overview"]').click();
-    await expect(sidebar).not.toHaveClass(/open/);
-    await page.setViewportSize({ width: 1280, height: 720 });
-  }
-});
-
-test('header notifications and account shortcuts work in both app copies', async ({ page }) => {
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}index.html`);
-    const notifications = page.getByRole('button', { name: 'Notifications' });
-    await expect(notifications.locator('i')).toBeVisible();
-    await notifications.click();
-    await expect(page.locator('#notificationsPanel')).toBeVisible();
-    await expect(page.locator('#notificationsPanel')).toContainText('Medicine inventory');
-    await expect(page.locator('#notificationsPanel')).toContainText('Clinical supplies');
-
-    await page.locator('#notificationsPanel [data-header-popover-action="pharmacy"]').click();
-    await expect(page.locator('#pharmacy')).toHaveClass(/active/);
-    await expect(notifications).toHaveAttribute('aria-expanded', 'false');
-
-    const accountOptions = page.getByRole('button', { name: 'More account options' });
-    await accountOptions.click();
-    await expect(page.locator('#accountOptionsPanel')).toBeVisible();
-    await page.locator('#accountOptionsPanel [data-header-popover-action="settings"]').click();
-    await expect(page.locator('#settings')).toHaveClass(/active/);
-    await expect(accountOptions).toHaveAttribute('aria-expanded', 'false');
-
-    await notifications.click();
-    await page.keyboard.press('Escape');
-    await expect(page.locator('#notificationsPanel')).toBeHidden();
-    await expect(notifications).toBeFocused();
-  }
-});
-
-test('notification panel surfaces upcoming appointment reminders for clinic staff', async ({ page }) => {
-  const appointment = await page.evaluate(() => {
-    const time = new Date(Date.now() + 60 * 60 * 1000);
-    return {
-      date: `${time.getFullYear()}-${String(time.getMonth() + 1).padStart(2, '0')}-${String(time.getDate()).padStart(2, '0')}`,
-      time: `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`,
-    };
-  });
-  await page.evaluate((when) => {
-    const key = 'csk-clinic-management-v1';
-    const state = JSON.parse(localStorage.getItem(key) || '{}');
-    state.appointments = [...(state.appointments || []), {
-      id: 'appointment-reminder-e2e',
-      patientId: 'patient-demo-1',
-      doctor: 'Dr. Reminder Test',
-      date: when.date,
-      time: when.time,
-      status: 'Scheduled',
-    }];
-    localStorage.setItem(key, JSON.stringify(state));
-  }, appointment);
-  await page.reload();
-  await page.getByRole('button', { name: 'Notifications' }).click();
-  await expect(page.locator('#notificationsPanel')).toContainText('Upcoming appointments');
-  await expect(page.locator('#notificationsPanel')).toContainText(/appointment.*in the next 24 hours/);
-});
-
-test('workspace switcher keeps dedicated workspaces easy to reach in both app copies', async ({ page }) => {
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}index.html?workspace=front-office#patients`);
-    await expect(page.locator('#activeWorkspaceName')).toHaveText('Front Office');
-    await expect(page.locator('#workspaceSwitcherToggle')).toBeVisible();
-    await page.locator('#workspaceSwitcherToggle').click();
-    await expect(page.locator('#workspaceSwitcherMenu')).toBeVisible();
-    await page.locator('#doctorWorkspaceOption').click();
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=doctor#doctor$`));
-    await expect(page.locator('#doctor')).toHaveClass(/active/);
-    await expect(page.locator('#activeWorkspaceName')).toHaveText('Doctor Workspace');
-    await expect(page.locator('#workspaceSwitcherToggle')).toBeVisible();
-    await expect(page.locator('#doctorApiConnectButton')).toBeVisible();
-
-    await page.locator('#workspaceSwitcherToggle').click();
-    await page.locator('#workspaceSwitcherMenu [data-workspace-url="front-office.html"]').click();
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=front-office#patients$`));
-    await expect(page.locator('#patients')).toHaveClass(/active/);
-    await expect(page.locator('#activeWorkspaceName')).toHaveText('Front Office');
-
-    await page.locator('#workspaceSwitcherToggle').click();
-    await page.keyboard.press('Escape');
-    await expect(page.locator('#workspaceSwitcherMenu')).toBeHidden();
-  }
-});
-
-test('pharmacy sidebar opens the dashboard and its inventory, sales, and POS tabs', async ({ page }) => {
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}index.html`);
-    await page.getByRole('link', { name: 'Pharmacy' }).click();
-
-    await expect(page.locator('#pharmacyDashboard')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Pharmacy — Overview' })).toBeVisible();
-    await expect(page.locator('#pharmacyTotalMedicines')).not.toHaveText('0');
-
-    await page.locator('#pharmacy [data-pharmacy-tab="inventory"]').first().click();
-    await expect(page.locator('#pharmacyInventory')).toBeVisible();
-    await expect(page.locator('#medicinesTable')).toContainText('Amoxicillin 250 mg');
-
-    await page.locator('#pharmacy [data-pharmacy-tab="sales"]').first().click();
-    await expect(page.locator('#pharmacySales')).toBeVisible();
-    await expect(page.locator('#pharmacySalesCount')).not.toHaveText('');
-
-    await page.locator('#pharmacy [data-pharmacy-tab="pos"]').first().click();
-    await expect(page.locator('#pharmacyPos')).toBeVisible();
-    await expect(page.getByPlaceholder('Search patient by name / mobile / UHID')).toBeVisible();
-    await expect(page.getByRole('button', { name: '℞ Load prescription' })).toBeVisible();
-    await expect(page.locator('#pharmacyPosCollect')).toBeDisabled();
-  }
-});
-
-test('each pharmacy report card prints its matching report in both app copies', async ({ page }) => {
-  const reportCases = [
-    ['overall', 'Overall Pharmacy Report', 'Current medicine stock'],
-    ['sales', 'Sales Register', 'Medicine sales register'],
-    ['profit', 'Profit & Loss', 'Product profitability'],
-    ['stock', 'Stock Statement', 'Current medicine stock'],
-    ['expiry', 'Expiry Report', 'Expired or expiring medicine batches'],
-    ['purchases', 'Purchase Register', 'Purchase orders'],
-    ['suppliers', 'Supplier Ledger', 'Supplier directory and purchase history'],
-    ['gst', 'GST Summary', 'Medicine tax summary'],
-    ['customers', 'Customer Report', 'Medicine purchase history'],
-  ];
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}index.html`);
-    await page.getByRole('link', { name: 'Pharmacy' }).click();
-    await page.locator('#pharmacy [data-pharmacy-tab="reports"]').first().click();
-    await expect(page.locator('#pharmacyReports')).toBeVisible();
-    await expect(page.locator('[data-pharmacy-report-print]')).toHaveCount(reportCases.length);
-    await page.evaluate(() => { window.print = () => {}; });
-
-    for (const [type, title, section] of reportCases) {
-      await page.locator(`[data-pharmacy-report-print="${type}"]`).click();
-      await expect(page.locator('#printRoot')).toContainText(title);
-      await expect(page.locator('#printRoot')).toContainText(section);
-      await page.getByRole('button', { name: 'Print report' }).last().click();
-      await page.getByRole('button', { name: 'Close preview' }).click();
+async function mockUnauthenticatedClinicApi(page: Page) {
+  await page.route('**/api/**', async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/health')) {
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) });
+      return;
     }
-  }
-});
-
-test('collapsed Doctor sidebar keeps search controls within its width', async ({ page }) => {
-  await page.goto('/index.html?workspace=doctor#doctor');
-  await page.evaluate(() => localStorage.setItem('csk-clinic-sidebar-collapsed-v1', 'true'));
-  await page.reload();
-
-  const sidebar = page.locator('#sidebar');
-  await expect(sidebar).toHaveCSS('width', '76px');
-  await expect(page.locator('#doctorSearchGoogle')).toBeVisible();
-  await expect(page.locator('#doctorSearchChatGPT')).toBeVisible();
-  const overflowingSidebarItems = await page.evaluate(() => {
-    const sidebarBounds = document.querySelector('#sidebar')!.getBoundingClientRect();
-    return [...document.querySelectorAll('#doctorWorkspaceNav, #doctorSearchNav, #doctorSearchGoogle, #doctorSearchChatGPT')]
-      .filter((element) => element.getBoundingClientRect().right > sidebarBounds.right + 1)
-      .map((element) => element.id);
-  });
-  expect(overflowingSidebarItems).toEqual([]);
-});
-
-test('dedicated front office and doctor pages restrict navigation in both app copies', async ({ page }) => {
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}front-office.html`);
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=front-office#patients$`));
-    await expect(page.locator('body')).toHaveClass(/workspace-front-office/);
-    await expect(page.locator('#patients')).toBeVisible();
-    await expect(page.locator('#doctor')).toBeHidden();
-    await expect(page.locator('#doctorWorkspaceNav')).toBeHidden();
-    await expect(page.locator('#workspaceSwitcherToggle')).toBeVisible();
-    await page.locator('#workspaceSwitcherToggle').click();
-    await page.locator('#doctorWorkspaceOption').click();
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=doctor#doctor$`));
-
-    await page.goto(`${basePath}index.html?workspace=front-office#doctor`);
-    await expect(page.locator('#patients')).toHaveClass(/active/);
-    await expect(page.locator('#doctor')).toBeHidden();
-
-    await page.goto(`${basePath}doctor-workspace.html`);
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=doctor#doctor$`));
-    await expect(page.locator('body')).toHaveClass(/workspace-doctor/);
-    await expect(page.locator('#doctor')).toBeVisible();
-    await expect(page.locator('#patients')).toBeHidden();
-    await expect(page.locator('#appointments')).toBeHidden();
-    await expect(page.locator('#doctorWorkspaceNav')).toBeVisible();
-    await expect(page.locator('#workspaceSwitcherToggle')).toBeVisible();
-    await expect(page.locator('#doctorApiConnectButton')).toBeVisible();
-
-    await page.goto(`${basePath}index.html?workspace=doctor#patients`);
-    await expect(page.locator('#doctor')).toHaveClass(/active/);
-    await expect(page.locator('#patients')).toBeHidden();
-  }
-});
-
-test('legacy management URLs open the supported clinic workspace in both app copies', async ({ page }) => {
-  const routes = [
-    ['patient_management.html', 'index.html?workspace=front-office#patients', 'patients'],
-    ['appointment_management.html', 'index.html?workspace=front-office#appointments', 'appointments'],
-    ['file_admin.html', 'index.html#overview', 'overview'],
-  ];
-
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    for (const [legacyPage, destination, activeView] of routes) {
-      await page.goto(`${basePath}${legacyPage}`);
-      await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${destination.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
-      await expect(page.locator(`#${activeView}`)).toHaveClass(/active/);
+    if (url.pathname.endsWith('/health/ready')) {
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', database: 'connected' }),
+      });
+      return;
     }
-  }
-});
-
-test('doctor-only page shows an access-denied message for non-doctor API roles', async ({ page }) => {
-  await page.route('**/api/**', (route) => route.fulfill({
-    status: 503,
-    contentType: 'application/json',
-    body: JSON.stringify({ message: 'Unauthorized' }),
-  }));
-  await page.addInitScript(() => {
-    localStorage.setItem('csk-clinic-api-token', 'test-token');
-    localStorage.setItem('csk-clinic-api-user', JSON.stringify({ role: 'RECEPTIONIST' }));
+    if (url.pathname.endsWith('/auth/refresh')) {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'No refresh session.' }),
+      });
+      return;
+    }
+    if (url.pathname.endsWith('/auth/setup/status')) {
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ setupRequired: false }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ message: 'Not found' }),
+    });
   });
-  await page.goto('/index.html?workspace=doctor#doctor');
+}
 
-  await expect(page.getByRole('heading', { name: 'Doctor Workspace access required' })).toBeVisible();
-  await expect(page.locator('#workspaceAccessDenied')).toBeVisible();
-  await expect(page.locator('#doctor')).toBeHidden();
-});
+type TestPatient = {
+  id: string;
+  patientCode: string;
+  fullName: string;
+  mobile: string;
+  gender: string;
+  status: string;
+  createdAt: string;
+};
 
-test('doctor sidebar opens Google and ChatGPT searches in separate windows', async ({ page }) => {
+type TestClinicFormOption = {
+  id: string;
+  category: string;
+  value: string;
+  label: string;
+  active: boolean;
+  sortOrder: number;
+};
+
+async function mockAuthenticatedClinicApi(
+  page: Page,
+  role: 'CLINIC_ADMIN' | 'NURSE' | 'DOCTOR' = 'CLINIC_ADMIN',
+  failPermissionLoad = false,
+) {
   await page.addInitScript(() => {
-    const nativeOpen = window.open.bind(window);
-    window.open = (url, target, features) => {
-      localStorage.setItem('clinic-search-window-features', String(features || ''));
-      return nativeOpen(url, target, features);
+    const initializeTestPage = () => {
+      if (!document.documentElement) return;
+      Object.defineProperty(document.documentElement, 'requestFullscreen', {
+        configurable: true,
+        value: () => Promise.resolve(),
+      });
+      const accessCode = document.querySelector<HTMLInputElement>('#cskLoginGateForm [name="accessCode"]');
+      if (accessCode) accessCode.value = '123456';
     };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initializeTestPage, { once: true });
+    } else {
+      initializeTestPage();
+    }
   });
-  await page.context().route('https://www.google.com/**', (route) => route.fulfill({
-    status: 200,
-    contentType: 'text/html',
-    body: '<title>Google test results</title>',
-  }));
-  await page.context().route('https://chatgpt.com/**', (route) => route.fulfill({
-    status: 200,
-    contentType: 'text/html',
-    body: '<title>ChatGPT test page</title>',
-  }));
-
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}index.html?workspace=doctor#doctor`);
-    await expect(page.locator('#doctorWebSearch')).toHaveCount(0);
-    await expect(page.locator('#doctorSearchNav')).toBeVisible();
-    await expect(page.locator('#doctorSearchGoogle')).toBeVisible();
-    await expect(page.locator('#doctorSearchChatGPT')).toBeVisible();
-
-    const googlePopupPromise = page.waitForEvent('popup');
-    await page.locator('#doctorSearchGoogle').click();
-    const googlePopup = await googlePopupPromise;
-    await expect(googlePopup).toHaveURL('https://www.google.com/');
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('clinic-search-window-features') || ''))
-      .toMatch(/popup=yes.*left=\d+/);
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=doctor#doctor$`));
-    await expect(page.locator('#doctor')).toBeVisible();
-    await googlePopup.close();
-
-    const chatGptPopupPromise = page.waitForEvent('popup');
-    await page.locator('#doctorSearchChatGPT').click();
-    const chatGptPopup = await chatGptPopupPromise;
-    await expect(chatGptPopup).toHaveURL('https://chatgpt.com/');
-    await expect(page.locator('#doctor')).toBeVisible();
-    await chatGptPopup.close();
-  }
-});
-
-test('workspace selector opens read-only doctor medicines and Front Office stock views', async ({ page }) => {
-  for (const basePath of ['/', '/apps/web/public/prototype/']) {
-    await page.goto(`${basePath}index.html?workspace=doctor#doctor`);
-    await page.locator('#workspaceSwitcherToggle').click();
-    await expect(page.locator('#doctorMedicinesOption')).toBeVisible();
-    await page.locator('#doctorMedicinesOption').click();
-
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=doctor#pharmacy$`));
-    await expect(page.locator('#pharmacy')).toHaveClass(/active/);
-    await expect(page.locator('#pharmacy h1')).toHaveText('Medicines');
-    await expect(page.locator('#addMedicineButton')).toBeHidden();
-    await expect(page.locator('#pharmacy table th').nth(5)).toBeHidden();
-    await expect(page.locator('#pharmacy table th').nth(7)).toBeHidden();
-
-    await page.locator('#workspaceSwitcherToggle').click();
-    await page.locator('#workspaceSwitcherMenu [data-workspace-url="index.html?workspace=front-office#pharmacy"]').click();
-    await expect(page).toHaveURL(new RegExp(`${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}index\\.html\\?workspace=front-office#pharmacy$`));
-    await page.locator('#pharmacy [data-pharmacy-tab="inventory"]').first().click();
-    await expect(page.locator('#pharmacy h1')).toHaveText('Inventory & Stock');
-    await expect(page.locator('#addMedicineButton')).toBeVisible();
-  }
-});
-
-test('patient IDs are sequential, stable on edits, and not reused after deletion', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await expect(page.locator('#patientCodePreview')).toHaveText('A01 · preview');
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Sequential Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000098');
-  await page.locator('#patientForm [name="gender"]').selectOption('Unspecified');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-
-  const patientRow = page.locator('#patientsTable tr', { hasText: 'E2E Sequential Patient' });
-  await expect(patientRow).toContainText('A01');
-  await page.locator('#patientSearch').fill('A01');
-  await expect(patientRow).toBeVisible();
-  await page.locator('#patientSearch').fill('');
-  await patientRow.locator('[data-edit-patient]').click();
-  await expect(page.locator('#patientCodePreview')).toHaveText('A01');
-  await page.locator('#patientForm').getByRole('button', { name: 'Save patient' }).click();
-
-  await page.evaluate(() => {
-    const storageKey = 'csk-clinic-management-v1';
-    const records = JSON.parse(localStorage.getItem(storageKey) || '{}');
-    records.patients = records.patients.filter((patient: { code: string }) => patient.code !== 'A01');
-    localStorage.setItem(storageKey, JSON.stringify(records));
+  let releasePermissionRefresh = () => {};
+  let markPermissionRefreshStarted = () => {};
+  const permissionRefreshStarted = new Promise<void>((resolve) => {
+    markPermissionRefreshStarted = resolve;
   });
-  await page.reload();
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await expect(page.locator('#patientCodePreview')).toHaveText('A02 · preview');
-});
-
-test('demo data upgrade adds complete patient charts without overwriting local records', async ({ page }) => {
-  await page.evaluate(() => {
-    localStorage.setItem('csk-clinic-management-v1', JSON.stringify({
-      demoDataVersion: 1,
-      patients: [
-        {
-          id: 'patient-demo-1',
-          code: 'CSK-2048',
-          name: 'Aisha Nair',
-          phone: '98765 43210',
-          address: 'Custom saved address',
-          allergies: 'User-entered allergy',
-          status: 'Active',
-        },
-        {
-          id: 'patient-user-1',
-          code: 'CSK-9999',
-          name: 'Local User',
-          phone: '9000000001',
-          status: 'Active',
-        },
-      ],
-      patientVitals: [{ id: 'vital-user-1', patientId: 'patient-user-1' }],
-      patientRecords: [{ id: 'visit-user-1', patientId: 'patient-user-1', diagnosis: 'User-entered visit' }],
-      patientHistoryRecords: [
-        {
-          patientId: 'patient-demo-1',
-          medicalConditions: [],
-          familyHistoryMembers: [],
-          personalHistory: null,
-          femaleHistory: null,
-        },
-        {
-          patientId: 'patient-user-1',
-          medicalConditions: [{ id: 'condition-user-1', condition: 'User-entered condition' }],
-          familyHistoryMembers: [],
-          personalHistory: null,
-          femaleHistory: null,
-        },
-      ],
-    }));
+  const permissionRefreshGate = new Promise<void>((resolve) => {
+    releasePermissionRefresh = resolve;
   });
-  await page.reload();
-  await page.getByRole('button', { name: '＋ Register patient' }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('Migration Save Check');
-  await page.locator('#patientForm [name="phone"]').fill('9000000097');
-  await page.locator('#patientForm [name="gender"]').selectOption('Male');
-  await page.getByRole('button', { name: 'Save patient' }).click();
+  const user = {
+    id: '00000000-0000-4000-8000-000000000001',
+    clinicId: '00000000-0000-4000-8000-000000000002',
+    email: role === 'NURSE'
+      ? 'e2e-nurse@example.test'
+      : role === 'DOCTOR' ? 'e2e-doctor@example.test' : 'e2e-admin@example.test',
+    role,
+    roles: [role],
+  };
+  const nursePatient: TestPatient = {
+    id: '00000000-0000-4000-8000-000000000003',
+    patientCode: 'E2E-NURSE-0001',
+    fullName: 'Nurse Workflow Patient',
+    mobile: '9876543210',
+    gender: 'FEMALE',
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString(),
+  };
+  const nurseQueueEntry = {
+    id: '00000000-0000-4000-8000-000000000004',
+    patientId: nursePatient.id,
+    patient: {
+      id: nursePatient.id,
+      fullName: nursePatient.fullName,
+      patientCode: nursePatient.patientCode,
+      gender: nursePatient.gender,
+      createdAt: nursePatient.createdAt,
+    },
+    doctor: { id: '00000000-0000-4000-8000-000000000005', email: 'doctor@example.test' },
+    tokenNumber: 1,
+    queueDate: new Date().toISOString(),
+    status: 'WAITING',
+    priority: 'NORMAL',
+    reason: 'E2E nurse workflow',
+    encounterType: 'OPD',
+  };
+  const state: {
+    authenticated: boolean;
+    loginRequests: number;
+    loginAccessCodes: Array<string | undefined>;
+    permissionReads: number;
+    staffReadStartedAt: number[];
+    staffReadCompleted: number;
+    patientListReads: number;
+    patientCreatePayload: { fullName: string; mobile: string; gender: string } | null;
+    checkInPayload: Record<string, unknown> | null;
+    nurseIntakePayload: Record<string, unknown> | null;
+    patients: TestPatient[];
+    doctors: Array<{ id: string; email: string }>;
+    notifications: Array<{
+      id: string;
+      title: string;
+      message: string;
+      status: string;
+      resourceType: string;
+      resourceId: string;
+    }>;
+    notificationReads: string[];
+    clinicFormOptions: TestClinicFormOption[];
+    blockPermissionRead: boolean;
+    permissionRefreshStarted: Promise<void>;
+    releasePermissionRefresh: () => void;
+  } = {
+    authenticated: false,
+    loginRequests: 0,
+    loginAccessCodes: [],
+    permissionReads: 0,
+    staffReadStartedAt: [],
+    staffReadCompleted: 0,
+    patientListReads: 0,
+    patientCreatePayload: null,
+    checkInPayload: null,
+    nurseIntakePayload: null,
+    patients: role === 'NURSE' ? [nursePatient] : [],
+    doctors: [{ id: '00000000-0000-4000-8000-000000000005', email: 'doctor@example.test' }],
+    notifications: [],
+    notificationReads: [],
+    clinicFormOptions: [
+      { id: 'option-penicillin', category: 'allergies', value: 'Penicillin', label: 'Penicillin', active: true, sortOrder: 0 },
+      { id: 'option-latex', category: 'allergies', value: 'Latex', label: 'Latex', active: true, sortOrder: 1 },
+      { id: 'option-frequency', category: 'prescriptionFrequencies', value: '1-0-1', label: 'Morning + Night', active: true, sortOrder: 0 },
+    ],
+    blockPermissionRead: false,
+    permissionRefreshStarted,
+    releasePermissionRefresh: () => releasePermissionRefresh(),
+  };
 
-  const savedData = await page.evaluate(() => JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}'));
-  expect(savedData.demoDataVersion).toBe(2);
-  expect(savedData.patientVitals).toHaveLength(15);
-  expect(savedData.patientRecords).toHaveLength(15);
-  expect(savedData.patientHistoryRecords).toHaveLength(8);
-  for (let number = 1; number <= 7; number += 1) {
-    const patientId = `patient-demo-${number}`;
-    expect(savedData.patientVitals.filter((record: { patientId: string }) => record.patientId === patientId)).toHaveLength(2);
-    expect(savedData.patientRecords.filter((record: { patientId: string }) => record.patientId === patientId)).toHaveLength(2);
-    expect(savedData.patientHistoryRecords.some((history: { patientId: string }) => history.patientId === patientId)).toBe(true);
-  }
-  expect(savedData.patients.find((patient: { id: string }) => patient.id === 'patient-demo-1')).toMatchObject({
-    address: 'Custom saved address',
-    allergies: 'User-entered allergy',
-    currentMedications: 'Amlodipine 5 mg once daily (sample).',
-  });
-  expect(savedData.patients.find((patient: { id: string }) => patient.id === 'patient-user-1').name).toBe('Local User');
-  expect(savedData.patientRecords.find((record: { id: string }) => record.id === 'visit-user-1').diagnosis).toBe('User-entered visit');
-  expect(savedData.patientHistoryRecords.find((history: { patientId: string }) => history.patientId === 'patient-user-1').medicalConditions[0].condition)
-    .toBe('User-entered condition');
-  expect(savedData.patientHistoryRecords.find((history: { patientId: string }) => history.patientId === 'patient-demo-1').medicalConditions[0].condition)
-    .toBe('Hypertension');
+  await page.route('**/api/**', async (route: Route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api/, '');
+    const method = route.request().method();
+    const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+      route.fulfill({
+        status,
+        headers,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      });
 
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'Aisha Nair' }).getByRole('button', { name: 'View' }).click();
-  const profile = page.locator('#patientProfileContent');
-  await profile.getByRole('tab', { name: 'Medical history' }).click();
-  await expect(profile).toContainText('Hypertension');
-  await profile.getByRole('tab', { name: 'Vitals' }).click();
-  await expect(profile.locator('.patient-vitals-history-table tbody tr')).not.toHaveCount(0);
-  await expect(profile.locator('.patient-vitals-history-table tbody tr')).toHaveCount(4);
-});
-
-test('medical history choices keep checkboxes aligned and inside the form', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'Aisha Nair' }).getByRole('button', { name: 'View' }).click();
-  const profile = page.locator('#patientProfileContent');
-  await profile.getByRole('tab', { name: 'Medical history' }).click();
-
-  const form = profile.locator('[data-patient-history-form="condition"]');
-  const checkbox = form.locator('.history-choice-grid input[type="checkbox"]').first();
-  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
-    await page.setViewportSize(viewport);
-    const labelLayout = await checkbox.evaluate((checkboxInput) => {
-      const label = checkboxInput.closest('label')!;
-      const text = label.querySelector('span');
-      const inputBounds = checkboxInput.getBoundingClientRect();
-      const textBounds = text!.getBoundingClientRect();
-      return {
-        inputWidth: inputBounds.width,
-        inputHeight: inputBounds.height,
-        textGap: textBounds.left - inputBounds.right,
-        formWidth: label.closest('form')!.clientWidth,
-        formScrollWidth: label.closest('form')!.scrollWidth,
+    if (path === '/health') return json({ status: 'ok', database: 'unknown' });
+    if (path === '/health/ready') return json({ status: 'ok', database: 'connected' });
+    if (path === '/auth/setup/status') return json({ setupRequired: false });
+    if (path === '/auth/refresh') {
+      if (!state.authenticated) return json({ message: 'No refresh session.' }, 401);
+      return json(
+        { accessToken: 'e2e-access-token', user },
+        200,
+        { 'set-cookie': 'csk_refresh=e2e-refresh-token; Path=/api/auth; HttpOnly; SameSite=Lax' },
+      );
+    }
+    if (path === '/auth/session') return json({ authenticated: true, user });
+    if (path === '/auth/login' && method === 'POST') {
+      state.loginRequests += 1;
+      const requestBody = route.request().postDataJSON() as { accessCode?: string };
+      state.loginAccessCodes.push(requestBody.accessCode);
+      state.authenticated = true;
+      return json(
+        { accessToken: 'e2e-access-token', user },
+        200,
+        { 'set-cookie': 'csk_refresh=e2e-refresh-token; Path=/api/auth; HttpOnly; SameSite=Lax' },
+      );
+    }
+    if (path === '/auth/logout' && method === 'POST') {
+      state.authenticated = false;
+      return json({ loggedOut: true });
+    }
+    if (path === '/staff/permissions/me') {
+      state.permissionReads += 1;
+      if (state.blockPermissionRead) {
+        state.blockPermissionRead = false;
+        markPermissionRefreshStarted();
+        await permissionRefreshGate;
+      }
+      if (failPermissionLoad) return json({ message: 'Permission data unavailable.' }, 503);
+      return json({
+        permissions: role === 'NURSE'
+          ? [
+              { moduleKey: 'dashboard', actionKey: 'view', enabled: true },
+              { moduleKey: 'patient_management', actionKey: 'view', enabled: true },
+              { moduleKey: 'patient_registration', actionKey: 'edit', enabled: true },
+              { moduleKey: 'patient_registration', actionKey: 'create', enabled: true },
+              { moduleKey: 'front_desk', actionKey: 'view', enabled: true },
+              { moduleKey: 'queue_management', actionKey: 'manage', enabled: true },
+              { moduleKey: 'nurse_workspace', actionKey: 'manage', enabled: true },
+              { moduleKey: 'vitals', actionKey: 'edit', enabled: true },
+              { moduleKey: 'prescription', actionKey: 'view', enabled: true },
+              { moduleKey: 'medication_dispensing', actionKey: 'manage', enabled: true },
+              { moduleKey: 'medicine_stock', actionKey: 'manage', enabled: true },
+              { moduleKey: 'pharmacy', actionKey: 'manage', enabled: true },
+              { moduleKey: 'billing', actionKey: 'manage', enabled: true },
+            ]
+          : role === 'DOCTOR'
+            ? [
+                { moduleKey: 'dashboard', actionKey: 'view', enabled: true },
+                { moduleKey: 'doctor_workspace', actionKey: 'view', enabled: true },
+                { moduleKey: 'prescription', actionKey: 'create', enabled: true },
+                { moduleKey: 'patient_management', actionKey: 'view', enabled: true },
+                { moduleKey: 'vitals', actionKey: 'view', enabled: true },
+              ]
+            : [
+              { moduleKey: 'patient_management', actionKey: 'manage', enabled: true },
+              { moduleKey: 'patient_registration', actionKey: 'manage', enabled: true },
+                { moduleKey: 'dashboard', actionKey: 'view', enabled: true },
+                { moduleKey: 'doctor_workspace', actionKey: 'view', enabled: true },
+                { moduleKey: 'nurse_workspace', actionKey: 'view', enabled: true },
+                { moduleKey: 'front_desk', actionKey: 'view', enabled: true },
+                { moduleKey: 'pharmacy', actionKey: 'manage', enabled: true },
+                { moduleKey: 'medicine_stock', actionKey: 'manage', enabled: true },
+                { moduleKey: 'team_staff', actionKey: 'manage', enabled: true },
+              { moduleKey: 'billing', actionKey: 'manage', enabled: true },
+              { moduleKey: 'settings', actionKey: 'manage', enabled: true },
+            ],
+      });
+    }
+    if (path === '/staff/roles' || path === '/staff/members' || path === '/staff/attendance') {
+      state.staffReadStartedAt.push(Date.now());
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      state.staffReadCompleted += 1;
+      return json([]);
+    }
+    if (path === '/patients' && method === 'GET') {
+      state.patientListReads += 1;
+      return json({ items: state.patients, totalPages: 1 });
+    }
+    if (path === '/patients' && method === 'POST') {
+      const requestBody: unknown = route.request().postDataJSON();
+      if (
+        typeof requestBody !== 'object'
+        || requestBody === null
+        || !('fullName' in requestBody)
+        || typeof requestBody.fullName !== 'string'
+        || !('mobile' in requestBody)
+        || typeof requestBody.mobile !== 'string'
+        || !('gender' in requestBody)
+        || typeof requestBody.gender !== 'string'
+      ) {
+        throw new Error('The patient API mock received an invalid create payload.');
+      }
+      state.patientCreatePayload = {
+        fullName: requestBody.fullName,
+        mobile: requestBody.mobile,
+        gender: requestBody.gender,
       };
-    });
-    expect(labelLayout.inputWidth).toBe(16);
-    expect(labelLayout.inputHeight).toBe(16);
-    expect(labelLayout.textGap).toBeGreaterThanOrEqual(0);
-    expect(labelLayout.textGap).toBeLessThan(12);
-    expect(labelLayout.formScrollWidth).toBeLessThanOrEqual(labelLayout.formWidth);
-  }
-});
-
-test('patient directory exports the currently filtered patients as CSV', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientSearch').fill('Aisha Nair');
-  const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Export CSV' }).click();
-  const download = await downloadPromise;
-
-  expect(download.suggestedFilename()).toMatch(/^csk-patient-directory-.*\.csv$/);
-  const csvPath = await download.path();
-  if (!csvPath) throw new Error('Patient directory CSV was not written to a temporary file.');
-  const csv = await readFile(csvPath, 'utf8');
-  expect(csv).toContain('"Aisha Nair"');
-  expect(csv).not.toContain('"Rohan Mehta"');
-  await expect(page.locator('#toast')).toHaveText('1 patient record exported.');
-});
-
-test('prescription empty state ignores whitespace-only current medication notes', async ({ page }) => {
-  await page.getByRole('button', { name: '＋ Register patient' }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Persistence Trigger');
-  await page.locator('#patientForm [name="phone"]').fill('9000000098');
-  await page.locator('#patientForm [name="dob"]').fill('1992-05-10');
-  await page.locator('#patientForm [name="gender"]').selectOption('Female');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-
-  await page.evaluate(() => {
-    const storageKey = 'csk-clinic-management-v1';
-    const state = JSON.parse(localStorage.getItem(storageKey) || '{}');
-    const patient = state.patients?.find((item: { code: string }) => item.code === 'CSK-1880');
-    if (!patient) throw new Error('Expected seeded patient was not found.');
-    patient.currentMedications = '   ';
-    localStorage.setItem(storageKey, JSON.stringify(state));
+      const patient: TestPatient = {
+        id: '00000000-0000-4000-8000-000000000003',
+        patientCode: 'E2E-0001',
+        fullName: requestBody.fullName,
+        mobile: requestBody.mobile,
+        gender: requestBody.gender,
+        status: 'ACTIVE',
+        createdAt: new Date().toISOString(),
+      };
+      state.patients.unshift(patient);
+      return json(patient, 201);
+    }
+    if (path === '/appointments/queue' && method === 'GET') {
+      return json(role === 'NURSE' ? [nurseQueueEntry] : []);
+    }
+    if (path === '/appointments/doctors' && method === 'GET') return json(state.doctors);
+    if (path === '/appointments/check-ins' && method === 'POST') {
+      state.checkInPayload = route.request().postDataJSON() as Record<string, unknown>;
+      return json({ id: 'e2e-queue-entry', tokenNumber: 1 });
+    }
+    if (/^\/nursing\/queue\/[^/]+\/intake$/.test(path)) {
+      if (method === 'GET') return json(null);
+      if (method === 'PATCH') {
+        const requestBody = route.request().postDataJSON() as Record<string, unknown>;
+        state.nurseIntakePayload = requestBody;
+        return json({
+          ...requestBody,
+          id: '00000000-0000-4000-8000-000000000006',
+          patientId: nursePatient.id,
+          queueTokenId: nurseQueueEntry.id,
+        });
+      }
+    }
+    if (path === '/notifications' && method === 'GET') return json(state.notifications);
+    if (path.startsWith('/notifications/') && path.endsWith('/read') && method === 'PATCH') {
+      const notificationId = path.split('/')[2];
+      state.notificationReads.push(notificationId);
+      const notification = state.notifications.find((item) => item.id === notificationId);
+      if (notification) notification.status = 'READ';
+      return json(notification || null);
+    }
+    if (path === '/patients/drafts') return json([]);
+    if (path === '/patients/next-id') return json({ patientCode: 'E2E-0001' });
+    if (path === '/patients/dashboard-stats') {
+      return json({
+        totalPatients: state.patients.length,
+        newPatientsThisMonth: state.patients.length,
+        patientsSeenToday: 0,
+      });
+    }
+    if (path === '/clinic/form-options' && method === 'GET') return json(state.clinicFormOptions);
+    if (path === '/clinic/form-options' && method === 'PUT') {
+      const requestBody = route.request().postDataJSON() as {
+        items: Array<{
+          id?: string;
+          category: string;
+          value: string;
+          label: string;
+          active: boolean;
+          sortOrder: number;
+        }>;
+      };
+      state.clinicFormOptions = requestBody.items.map((item, index) => ({
+        id: item.id || `new-option-${index}`,
+        category: item.category,
+        value: item.value,
+        label: item.label,
+        active: item.active,
+        sortOrder: item.sortOrder,
+      }));
+      return json(state.clinicFormOptions);
+    }
+    if (path === '/clinic/settings') return json({});
+    if (path.startsWith('/procurement/') || path.startsWith('/pharmacy/')) return json([]);
+    if (url.searchParams.has('page')) return json({ items: [], totalPages: 1 });
+    return json([]);
   });
-  await page.reload();
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'Pooja Iyer' }).getByRole('button', { name: 'View' }).click();
-  await page.getByRole('tab', { name: 'Prescriptions' }).click();
 
-  const profile = page.locator('#patientProfileContent');
-  await expect(profile).toContainText('No prescription history');
-  await expect(profile).toContainText('No prescribed medicines have been recorded.');
-  await expect(profile).not.toContainText('Recorded current medicines:');
-});
+  return state;
+}
 
-test('display preferences persist and full screen toggles on and off', async ({ page }) => {
-  const increaseFontSize = page.getByRole('button', { name: 'Increase font size' });
-  const fullscreenToggle = page.locator('#fullscreenToggle');
-  await expect(fullscreenToggle).toBeHidden();
-  await increaseFontSize.click();
-  await increaseFontSize.click();
-  await expect.poll(() => page.locator('.app').evaluate((app) => getComputedStyle(app).zoom)).toBe('1.2');
-  await expect(page.locator('#fontSizeValue')).toHaveText('120%');
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('csk-clinic-ui-font-scale-v1'))).toBe('1.2');
+test('unauthenticated clinic visitors are directed to sign in', async ({ page }) => {
+  await mockUnauthenticatedClinicApi(page);
+  await page.goto('/index.html');
 
-  await page.reload();
-  await expect.poll(() => page.locator('.app').evaluate((app) => getComputedStyle(app).zoom)).toBe('1.2');
-  await page.setViewportSize({ width: 360, height: 844 });
-  const mobilePageFits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-  expect(mobilePageFits).toBe(true);
-  const decreaseFontSize = page.getByRole('button', { name: 'Decrease font size' });
-  await decreaseFontSize.click();
-  await expect.poll(() => page.locator('.app').evaluate((app) => getComputedStyle(app).zoom)).toBe('1.1');
-  await increaseFontSize.click();
-
-  await page.goto('/index.html?workspace=front-office#patients');
-  await expect(page.locator('#patients')).toBeVisible();
-  await expect(fullscreenToggle).toBeVisible();
-  await fullscreenToggle.click();
-  await expect(fullscreenToggle).toHaveAttribute('aria-label', 'Exit full screen');
-  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
-  await fullscreenToggle.click();
-  await expect(fullscreenToggle).toHaveAttribute('aria-label', 'Enter full screen');
-  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
-
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto('/index.html?workspace=doctor#doctor');
-  await expect(page.locator('#doctor')).toBeVisible();
-  await expect(increaseFontSize).toBeVisible();
-  await expect(page.locator('#fontSizeValue')).toHaveText('120%');
-  await decreaseFontSize.click();
-  await expect(page.locator('#fontSizeValue')).toHaveText('110%');
-  await increaseFontSize.click();
-
-  await expect(fullscreenToggle).toBeVisible();
-  await fullscreenToggle.click();
-  await expect(fullscreenToggle).toHaveAttribute('aria-label', 'Exit full screen');
-  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
-  await fullscreenToggle.click();
-  await expect(fullscreenToggle).toHaveAttribute('aria-label', 'Enter full screen');
-  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
-});
-
-test('font size plus and minus controls stop at 10% and 200%', async ({ page }) => {
-  const decreaseFontSize = page.getByRole('button', { name: 'Decrease font size' });
-  const increaseFontSize = page.getByRole('button', { name: 'Increase font size' });
-
-  for (let step = 0; step < 9; step += 1) await decreaseFontSize.click();
-  await expect(page.locator('#fontSizeValue')).toHaveText('10%');
-  await expect(decreaseFontSize).toBeDisabled();
-  await expect.poll(() => page.locator('.app').evaluate((app) => getComputedStyle(app).zoom)).toBe('0.1');
-
-  for (let step = 0; step < 19; step += 1) await increaseFontSize.click();
-  await expect(page.locator('#fontSizeValue')).toHaveText('200%');
-  await expect(increaseFontSize).toBeDisabled();
-  await expect.poll(() => page.locator('.app').evaluate((app) => getComputedStyle(app).zoom)).toBe('2');
-});
-
-test('reception check-in creates one visit per queue entry for walk-ins and appointments', async ({ page }) => {
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.locator('#checkInForm [name="reason"]').fill('Walk-in check-in verification');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  const walkInRow = page.locator('#patientQueueTable tr', { hasText: 'Rohan Mehta' });
-  await expect(walkInRow.locator('.patient-queue-token')).toHaveText('T1');
-  await expect(walkInRow).toContainText('Waiting');
-  await walkInRow.getByRole('button', { name: 'Call' }).click();
-  await expect(walkInRow).toContainText('Called');
-
-  const appointmentRow = page.locator('#appointmentsTable tr', { hasText: 'Aisha Nair' })
-    .filter({ hasText: 'Blood pressure follow-up' });
-  await appointmentRow.getByRole('button', { name: 'Check in' }).click();
-  await expect(page.locator('#checkInPatient')).toHaveValue('patient-demo-1');
-  await expect(page.locator('#checkInDoctor')).toHaveValue('Dr. Meera Nair');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  const appointmentQueueRow = page.locator('#patientQueueTable tr', { hasText: 'Aisha Nair' });
-  await expect(appointmentQueueRow.locator('.patient-queue-token')).toHaveText('T2');
-  await expect(appointmentRow).toContainText('Checked in');
-
-  const savedQueueEntries = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return {
-      queueTokens: saved.queueTokens || [],
-      patientRecords: saved.patientRecords || [],
-      appointments: saved.appointments || [],
-    };
-  });
-  expect(savedQueueEntries.queueTokens).toHaveLength(2);
-  for (const queueEntry of savedQueueEntries.queueTokens) {
-    expect(savedQueueEntries.patientRecords.some((visit: { id: string; patientId: string }) =>
-      visit.id === queueEntry.encounterId && visit.patientId === queueEntry.patientId)).toBe(true);
-  }
-  expect(savedQueueEntries.appointments.find((appointment: { id: string }) =>
-    appointment.id === 'appointment-demo-1')?.status).toBe('Checked in');
-});
-
-test('patient vitals convert units, calculate BMI, and persist per visit', async ({ page }) => {
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  await page.getByRole('link', { name: /Patients/ }).click();
-  const patientRow = page.locator('#patientsTable tr', { hasText: 'Rohan Mehta' });
-  await patientRow.getByRole('button', { name: 'View' }).click();
-  await page.getByRole('tab', { name: 'Vitals' }).click();
-
-  const form = page.locator('#patientVitalsForm');
-  const encounterId = await form.locator('[name="encounterId"]').inputValue();
-  await form.locator('[name="temperatureValue"]').fill('38');
-  await expect(form.locator('#patientVitalsTemperaturePreview')).toHaveText('38 °C = 100.4 °F');
-  await form.locator('[name="temperatureUnit"]').selectOption('FAHRENHEIT');
-  await form.locator('[name="temperatureValue"]').fill('98.6');
-  await expect(form.locator('#patientVitalsTemperaturePreview')).toHaveText('98.6 °F = 37 °C');
-  await form.locator('[name="temperatureUnit"]').selectOption('CELSIUS');
-  await form.locator('[name="temperatureValue"]').fill('37');
-  await form.locator('[name="heightCm"]').fill('170');
-  await form.locator('[name="weightKg"]').fill('68');
-  await expect(form.locator('#patientVitalsBmiPreview')).toHaveText('Calculated BMI: 23.53');
-
-  await form.locator('[name="systolicMmHg"]').fill('120');
-  await form.locator('[name="diastolicMmHg"]').fill('80');
-  await form.locator('[name="pulseBpm"]').fill('84');
-  await form.locator('[name="spo2Percent"]').fill('98');
-  await form.locator('[name="cbgMgDl"]').fill('105');
-  await form.getByRole('button', { name: 'Save vitals to visit' }).click();
-
-  await form.locator('[name="respiratoryRateBpm"]').fill('17');
-  await form.getByRole('button', { name: 'Save vitals to visit' }).click();
-  await expect(page.locator('.patient-vitals-history-table')).toContainText('120/80');
-  await expect(page.locator('.patient-vitals-history-table')).toContainText('23.53');
-  const patientVitalsChart = page.locator('.patient-vitals-chart').first().locator('svg');
-  await expect(patientVitalsChart).toHaveAttribute('aria-label', /line history graph/);
-  await page.getByRole('button', { name: 'Bar graph' }).click();
-  await expect(patientVitalsChart).toHaveAttribute('aria-label', /bar history graph/);
-  await expect(patientVitalsChart.locator('rect').first()).toBeVisible();
-  const savedVitals = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return (saved.patientVitals || []).filter((record: { patientId: string }) => record.patientId === 'patient-demo-2');
-  });
-  const sameVisitReadings = savedVitals.filter((record: { encounterId: string }) => record.encounterId === encounterId);
-  expect(sameVisitReadings).toHaveLength(2);
-  expect(new Set(sameVisitReadings.map((record: { id: string }) => record.id)).size).toBe(2);
-  expect(sameVisitReadings.find((record: { respiratoryRateBpm?: number }) => record.respiratoryRateBpm === 17)).toBeTruthy();
-  expect(savedVitals.find((record: { systolicMmHg: number }) => record.systolicMmHg === 120)).toMatchObject({
-    patientId: 'patient-demo-2',
-    systolicMmHg: 120,
-    diastolicMmHg: 80,
-    temperatureC: 37,
-    temperatureF: 98.6,
-    heightCm: 170,
-    weightKg: 68,
-    bmi: 23.53,
-  });
-});
-
-test('front office check-in saves converted vitals to the doctor workspace', async ({ page }) => {
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  const form = page.locator('#checkInForm');
-  await form.locator('[name="systolicMmHg"]').fill('120');
-  await form.locator('[name="diastolicMmHg"]').fill('80');
-  await form.locator('[name="respiratoryRateBpm"]').fill('18');
-  await form.locator('[name="temperatureUnit"]').selectOption('FAHRENHEIT');
-  await form.locator('[name="temperatureValue"]').fill('98.6');
-  await form.locator('[name="heightUnit"]').selectOption('FEET_INCHES');
-  await form.locator('[name="heightFeet"]').fill('5');
-  await form.locator('[name="heightInches"]').fill('8');
-  await form.locator('[name="weightUnit"]').selectOption('POUNDS');
-  await form.locator('[name="weightValue"]').fill('150');
-  await expect(form.locator('#checkInBmi')).not.toHaveText('—');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  const workspace = page.locator('#doctorWorkspacePatient');
-  await expect(workspace).toContainText('Front office registration & assignment');
-  await expect(workspace).toContainText('18 breaths/min');
-  await expect(workspace).toContainText('120/80');
-  await expect(workspace).toContainText('Vitals history & trends');
-
-  const savedVitals = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return (saved.patientVitals || []).find((record: { respiratoryRateBpm?: number }) => record.respiratoryRateBpm === 18);
-  });
-  expect(savedVitals).toMatchObject({
-    respiratoryRateBpm: 18,
-    systolicMmHg: 120,
-    diastolicMmHg: 80,
-    temperatureC: 37,
-    temperatureF: 98.6,
-  });
-  expect(savedVitals.heightCm).toBeCloseTo(172.72, 1);
-  expect(savedVitals.weightKg).toBeCloseTo(68.04, 1);
-});
-
-test('front office check-in rejects out-of-range readings without misleading conversions', async ({ page }) => {
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-
-  const form = page.locator('#checkInForm');
-  await form.locator('[name="reason"]').fill('Invalid vitals must not be saved');
-  await form.locator('[name="heightValue"]').fill('1222');
-  await form.locator('[name="heightUnit"]').selectOption('FEET_INCHES');
-  await form.locator('[name="heightFeet"]').fill('5');
-  await form.locator('[name="heightInches"]').fill('8');
-  const activeHeightValidity = await form.evaluate((element) => {
-    const formElement = element as HTMLFormElement;
-    return {
-      centimetersDisabled: (formElement.elements.namedItem('heightValue') as HTMLInputElement).disabled,
-      valid: formElement.checkValidity(),
-    };
-  });
-  expect(activeHeightValidity).toEqual({ centimetersDisabled: true, valid: true });
-
-  await form.locator('[name="pulseBpm"]').fill('84');
-  await form.locator('[name="diastolicMmHg"]').fill('1221');
-  await form.locator('[name="temperatureValue"]').fill('1222');
-  await form.locator('[name="spo2Percent"]').fill('122');
-  await form.locator('[name="weightValue"]').fill('1222');
-
-  await expect(form.locator('[data-vital-status="diastolicMmHg"]')).toHaveText('Check value');
-  await expect(form.locator('[data-vital-status="temperatureC"]')).toHaveText('Check value');
-  await expect(form.locator('[data-vital-status="spo2Percent"]')).toHaveText('Check value');
-  await expect(form.locator('[data-vital-status="weightKg"]')).toHaveText('Check value');
-  await expect(form.locator('[data-vital-status="bmi"]')).toHaveText('Check inputs');
-  await expect(form.locator('#checkInBmi')).toHaveText('—');
-  await expect(form.locator('#checkInTemperatureConversion')).toHaveText('Check value.');
-  await expect(form.locator('#checkInWeightConversion')).toHaveText('Check value.');
-  await expect(form.locator('#checkInVitalReferenceNotice')).toContainText('No clinic-approved reference ranges');
-  await expect(form.locator('[data-vital-status="pulseBpm"]')).toBeHidden();
-
-  const inputLimits = await form.evaluate((element) => {
-    const formElement = element as HTMLFormElement;
-    return {
-      temperatureMax: (formElement.elements.namedItem('temperatureValue') as HTMLInputElement).max,
-      weightMax: (formElement.elements.namedItem('weightValue') as HTMLInputElement).max,
-      valid: formElement.checkValidity(),
-    };
-  });
-  expect(inputLimits).toEqual({ temperatureMax: '60', weightMax: '1000', valid: false });
-
-  await form.locator('[name="temperatureUnit"]').selectOption('FAHRENHEIT');
-  await form.locator('[name="weightUnit"]').selectOption('POUNDS');
-  const convertedUnitLimits = await form.evaluate((element) => {
-    const formElement = element as HTMLFormElement;
-    return {
-      temperatureMin: (formElement.elements.namedItem('temperatureValue') as HTMLInputElement).min,
-      temperatureMax: (formElement.elements.namedItem('temperatureValue') as HTMLInputElement).max,
-      weightMax: (formElement.elements.namedItem('weightValue') as HTMLInputElement).max,
-    };
-  });
-  expect(convertedUnitLimits).toEqual({ temperatureMin: '32', temperatureMax: '140', weightMax: '2204.62' });
-
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-  await expect(page.locator('#checkInModal')).toBeVisible();
-  const invalidCheckIn = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return (saved.queueTokens || []).some((entry: { reason: string }) =>
-      entry.reason === 'Invalid vitals must not be saved');
-  });
-  expect(invalidCheckIn).toBe(false);
-});
-
-test('new patient registration continues directly into doctor assignment', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Front Office');
-  await page.locator('#patientForm [name="lastName"]').fill('Workflow');
-  await page.locator('#patientForm [name="phone"]').fill('9000000096');
-  await page.locator('#patientForm [name="dob"]').fill('1990-04-12');
-  await page.locator('#patientForm [name="gender"]').selectOption('Female');
-  await page.locator('#patientForm [name="address"]').fill('12 Demo Street');
-  await page.getByRole('button', { name: 'Save & assign doctor' }).click();
-
-  await expect(page.locator('#checkInModal')).toBeVisible();
-  const patientId = await page.locator('#checkInPatient').inputValue();
-  expect(patientId).toBeTruthy();
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.locator('#checkInForm [name="respiratoryRateBpm"]').fill('16');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  const workspace = page.locator('#doctorWorkspacePatient');
-  await expect(workspace).toContainText('E2E Front Office Workflow');
-  await expect(workspace).toContainText('16 breaths/min');
-  await expect(workspace).toContainText('12 Demo Street');
-});
-
-test('public prototype copy renders the reception check-in queue', async ({ page }) => {
-  await page.goto('/apps/web/public/prototype/index.html');
-  await page.evaluate(() => localStorage.clear());
-  await page.goto('/apps/web/public/prototype/index.html#appointments');
-  await page.reload();
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-  await expect(page.locator('#patientQueueTable tr', { hasText: 'Rohan Mehta' })).toContainText('T1');
-});
-
-test('public prototype records patient vitals against the active visit', async ({ page }) => {
-  await page.goto('/apps/web/public/prototype/index.html');
-  await page.evaluate(() => localStorage.clear());
-  await page.goto('/apps/web/public/prototype/index.html#appointments');
-  await page.reload();
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'Rohan Mehta' }).getByRole('button', { name: 'View' }).click();
-  await page.getByRole('tab', { name: 'Vitals' }).click();
-  const form = page.locator('#patientVitalsForm');
-  const encounterId = await form.locator('[name="encounterId"]').inputValue();
-  await form.locator('[name="heightCm"]').fill('180');
-  await form.locator('[name="weightKg"]').fill('75');
-  await expect(form.locator('#patientVitalsBmiPreview')).toHaveText('Calculated BMI: 23.15');
-  await form.locator('[name="temperatureUnit"]').selectOption('FAHRENHEIT');
-  await form.locator('[name="temperatureValue"]').fill('98.6');
-  await form.getByRole('button', { name: 'Save vitals to visit' }).click();
-  await form.locator('[name="respiratoryRateBpm"]').fill('17');
-  await form.getByRole('button', { name: 'Save vitals to visit' }).click();
-  await expect(page.locator('.patient-vitals-history-table')).toContainText('37 °C / 98.6 °F');
-  const readingsForVisit = await page.evaluate((activeEncounterId) => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return (saved.patientVitals || []).filter((record: { encounterId: string }) => record.encounterId === activeEncounterId);
-  }, encounterId);
-  expect(readingsForVisit).toHaveLength(2);
-});
-
-test('doctor workspace receives check-ins and saves consultation history', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: {
-        getUserMedia: async () => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 640;
-          canvas.height = 480;
-          const context = canvas.getContext('2d');
-          if (!context) throw new Error('Could not create the camera test image.');
-          context.fillStyle = '#4c8b83';
-          context.fillRect(0, 0, canvas.width, canvas.height);
-          return canvas.captureStream(10);
-        },
-      },
-    });
-  });
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.locator('#checkInForm [name="reason"]').fill('Headache and fever');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  await expect(page.locator('#doctorWorkspaceQueue')).toContainText('Rohan Mehta');
-  await expect(page.locator('#doctorQueueCounts')).toContainText('1 waiting');
-  await expect(page.locator('#doctorDashboard')).toBeHidden();
-  await page.locator('#doctorDashboardNav').click();
-  await expect(page.locator('#doctorDashboard')).toBeVisible();
-  await expect(page.locator('#doctorKpiAssigned')).not.toHaveText('—');
-  await expect(page.locator('#doctorHourlyArrivals')).toBeVisible();
-  await expect(page.locator('#doctorStatusDistribution')).toBeVisible();
-  const dashboardTextColors = await page.locator('#doctorDashboard').evaluate((dashboard) =>
-    [...dashboard.querySelectorAll('p, small, span, .doctor-chart-label')]
-      .map((element) => getComputedStyle(element).color),
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Admin + Doctor sign in');
+  await expect(page.locator('#cskAdminDoctorPortal')).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('#cskFrontOfficePortal')).toBeVisible();
+  await expect(page.locator('#cskLoginGateAccessCodeField')).toBeVisible();
+  await expect(page.locator('#cskLoginGateForm [name="accessCode"]')).toHaveAttribute('required', '');
+  await expect(page.locator('#cskLoginGateForm button[type="submit"]')).toHaveText('Sign in securely');
+  await expect(page.locator('#cskLoginFullscreen')).toHaveAttribute('aria-label', 'Enter full screen');
+  await expect(page.locator('#cskLoginGateForm label').first()).toContainText('Email, mobile number or employee ID');
+  await expect(page.locator('#cskLoginGateForm [name="identifier"]')).toHaveAttribute(
+    'placeholder',
+    'name@clinic.com or employee ID',
   );
-  expect(new Set(dashboardTextColors)).toEqual(new Set(['rgb(23, 43, 69)']));
-  await page.locator('#doctorWorkspaceNav').click();
-  await expect(page.locator('#doctor .doctor-workspace-layout')).toHaveCSS('display', 'grid');
-  await expect(page.locator('#doctor .doctor-queue-item')).toHaveCSS('border-radius', '10px');
-  await expect(page.locator('#doctor .doctor-queue-item.active')).toContainText('Rohan Mehta');
-  await expect(page.locator('#doctorWorkspacePatient')).toContainText('Rohan Mehta');
-  await expect(page.locator('#doctorWorkspacePatient')).toContainText('Headache and fever');
-  await expect(page.locator('#doctorWorkspacePatient')).toContainText('Osteoarthritis');
-  await expect(page.locator('#doctorWorkspacePatient')).toContainText('Family medical history');
-  await expect(page.locator('#doctorWorkspacePatient')).toContainText('Age at diagnosis: 62');
-  const doctorVitalsTrends = page.locator('#doctorWorkspacePatient .doctor-vitals-history');
-  const doctorVitalsTrendGrid = doctorVitalsTrends.locator('.doctor-vitals-trend-grid');
-  await expect(doctorVitalsTrendGrid).not.toBeVisible();
-  await doctorVitalsTrends.locator('summary').click();
-  await expect(doctorVitalsTrendGrid).toBeVisible();
-  await expect(doctorVitalsTrendGrid.locator('svg').first()).toHaveAttribute('aria-label', /line trend/);
-  await doctorVitalsTrends.getByRole('button', { name: 'Bar graph' }).click();
-  await expect(doctorVitalsTrendGrid.locator('svg').first()).toHaveAttribute('aria-label', /bar trend/);
-  await page.getByRole('button', { name: 'Call patient' }).click();
-  await expect(page.locator('#doctor .doctor-queue-item.active')).toContainText('Called');
-  await page.getByRole('button', { name: 'Start consultation' }).click();
-  await expect(page.locator('#consultationPrescriptionModal')).toBeVisible();
-  const prescriptionModalBounds = await page.locator('#consultationPrescriptionModal').evaluate((element) => {
-    const bounds = element.getBoundingClientRect();
-    const sidebarWidth = window.innerWidth > 820
-      ? document.querySelector('.sidebar')?.getBoundingClientRect().width || 0
-      : 0;
-    return {
-      left: bounds.left,
-      width: bounds.width,
-      height: bounds.height,
-      sidebarWidth,
-      viewportWidth: window.innerWidth,
-      viewportHeight: window.innerHeight,
-    };
-  });
-  expect(prescriptionModalBounds.left).toBe(prescriptionModalBounds.sidebarWidth);
-  expect(prescriptionModalBounds.width).toBe(prescriptionModalBounds.viewportWidth - prescriptionModalBounds.sidebarWidth);
-  expect(prescriptionModalBounds.height).toBe(prescriptionModalBounds.viewportHeight);
-  await expect(page.locator('#consultationPatientHeader')).toContainText('Rohan Mehta');
-  await expect(page.locator('#consultationPrescriptionModal .consultation-prescription-modal')).toHaveCSS('border-radius', '0px');
-  await expect(page.locator('#consultationPatientHeader')).toContainText('Token #1');
-  await expect(page.locator('.consultation-allergy-alert')).toBeVisible();
-  await expect(page.locator('[data-consultation-panel="clinical"]')).toBeVisible();
-  await expect(page.locator('.consultation-form-footer')).toBeVisible();
-  await page.locator('#consultationPatientHeader').getByRole('button', { name: 'Queue' }).click();
-  await expect(page.locator('#consultationPrescriptionModal')).toBeHidden();
-  await page.getByRole('button', { name: 'Continue consultation' }).click();
-  await expect(page.locator('#consultationPrescriptionModal')).toBeVisible();
-  await expect(page.locator('#consultationPatientHeader')).toContainText('Rohan Mehta');
-  await expect(page.locator('[data-consultation-panel="clinical"]')).toBeVisible();
-  const vitals = page.locator('#consultationVitalsPanel [data-patient-vitals-form]');
-  await vitals.locator('[name="systolicMmHg"]').fill('120');
-  await vitals.locator('[name="diastolicMmHg"]').fill('80');
-  await vitals.locator('[name="temperatureValue"]').fill('37');
-  await vitals.locator('[name="pulseBpm"]').fill('72');
-  await vitals.locator('[data-save-consultation-vitals]').click();
-  await expect(page.locator('#consultationVitalsPanel')).toContainText('Vitals saved');
-  await expect(page.locator('#consultationVitalsPanel')).toContainText('120/80');
-  await expect(page.locator('#consultationVitalsPanel [data-patient-vitals-form]')).toHaveClass(/is-readonly/);
-  await expect(page.locator('#consultationVitalsPanel [name="systolicMmHg"]')).toBeDisabled();
+  await expect(page.locator('.app')).toBeHidden();
+});
 
-  const form = page.locator('#consultationPrescriptionForm');
-  await form.locator('[name="doctorName"]').fill('Dr. E2E Doctor');
-  await form.locator('[name="diagnosisName"]').fill('E2E doctor diagnosis');
-  await form.locator('[name="symptomName"]').fill('E2E headache symptoms');
-  await form.locator('[name="clinicalObservations"]').fill('Alert and responsive');
-  await expect(form.locator('[data-consultation-tab="clinical"]')).toHaveAttribute('aria-selected', 'true');
-  await form.locator('[data-consultation-main-tab="history"]').click();
-  await expect(form.locator('#consultationHistoryMainPanel')).toBeVisible();
-  await form.locator('[data-consultation-main-tab="prescription"]').click();
-  await expect(form.locator('#consultationPrescriptionMainPanel')).toBeVisible();
-  await form.locator('[data-consultation-tab="prescription"]').click();
-  await expect(form.locator('[data-consultation-panel="prescription"]')).toBeVisible();
-  await expect(form.locator('[name="advice"]')).toBeVisible();
-  await expect(form.locator('[name="dietaryAdvice"]')).toBeVisible();
-  await expect(form.getByRole('button', { name: '＋ Add injection / procedure' })).toBeVisible();
-  await page.locator('[data-rx-custom="tablets"]').click();
-  const tablet = page.locator('[data-rx-rows="tablets"] .rx-medication-row').first();
-  await tablet.locator('[name="name"]').fill('E2E prescribed tablet');
-  await tablet.locator('[name="dosage"]').fill('1 tablet');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('1');
-  await expect(tablet.locator('[data-rx-frequency-preview]')).toHaveText('1-0-0');
-  await tablet.locator('[name="durationPreset"]').selectOption('5');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('5');
-  await tablet.locator('[name="foodTiming"]').selectOption('After Food (PC)');
-  await form.locator('[data-consultation-tab="documents"]').click();
-  await form.locator('.consultation-document-menu summary').click();
-  await expect(form.locator('[data-consultation-document-source="camera"]')).toBeVisible();
-  await expect(form.locator('[data-consultation-document-source="files"]')).toBeVisible();
-  const documentChooser = page.waitForEvent('filechooser');
-  await form.locator('[data-consultation-document-source="files"]').click();
-  await (await documentChooser).setFiles({
-    name: 'E2E consultation note.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('Synthetic consultation attachment for automated testing.'),
-  });
-  await expect(form.locator('#consultationDocumentSummary')).toContainText('E2E consultation note.txt');
-  for (let capture = 0; capture < 2; capture += 1) {
-    await form.locator('.consultation-document-menu summary').click();
-    await form.locator('[data-consultation-document-source="camera"]').click();
-    const cameraModal = page.locator('#consultationCameraModal');
-    await expect(cameraModal).toBeVisible();
-    await expect(cameraModal.locator('#consultationCameraCapture')).toBeEnabled();
-    await cameraModal.locator('#consultationCameraCapture').click();
-    await expect(cameraModal).toBeHidden();
+test('sign-in screen separates Admin + Doctor and Front Office + Nurse access', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page, 'NURSE');
+  await page.goto('/index.html');
+  await expect(page.locator('#cskAdminDoctorPortal')).toHaveAttribute('aria-current', 'page');
+  await page.locator('#cskFrontOfficePortal').click();
+  await expect(page).toHaveURL(/workspace=front-office#patients$/);
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Front Office + Nurse sign in');
+  await expect(page.locator('#cskLoginGateAccessCodeField')).toBeHidden();
+  await expect(page.locator('#cskFrontOfficePortal')).toHaveAttribute('aria-current', 'page');
+  await page.locator('#cskAdminDoctorPortal').click();
+  await expect(page).toHaveURL(/workspace=admin-doctor#overview$/);
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Admin + Doctor sign in');
+  await expect(page.locator('#cskLoginGateAccessCodeField')).toBeVisible();
+  await expect(page.locator('#cskLoginGateForm [name="accessCode"]')).toHaveValue('123456');
+
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-nurse@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateError')).toContainText('Only Admin or Doctor accounts');
+  await expect(page.locator('.app')).toBeHidden();
+});
+
+test('account options stay within the viewport on narrow screens', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await page.waitForTimeout(500);
+
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.locator('#mobileMenu').click();
+  await page.locator('.account-menu-wrap').scrollIntoViewIfNeeded();
+  await page.locator('.account-menu-wrap .more-button').click();
+  const accountOptions = page.locator('#accountOptionsPanel');
+  await expect(accountOptions).toBeVisible();
+
+  const bounds = await accountOptions.boundingBox();
+  if (!bounds) throw new Error('The account options menu should have visible bounds.');
+  expect(bounds.x).toBeGreaterThanOrEqual(8);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(352);
+});
+
+test('direct workspace and prototype URLs keep clinic content behind sign in', async ({ page }) => {
+  await mockUnauthenticatedClinicApi(page);
+
+  for (const path of [
+    '/',
+    '/admin',
+    '/doctor',
+    '/front-office',
+    '/index.html?workspace=nurse#nurse',
+    '/index.html?workspace=doctor#doctor',
+  ]) {
+    await page.goto(path);
+    await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+    await expect(page.locator('.app')).toBeHidden();
+    await page.evaluate(() => {
+      document.getElementById('consultationPrescriptionModal')?.classList.remove('hidden');
+    });
+    await expect(page.locator('#consultationPrescriptionModal')).toBeHidden();
   }
-  await expect(form.locator('#consultationDocumentSummary')).toContainText('consultation-photo-');
-  await expect(form.locator('#consultationDocumentSummary .patient-document-month')).toHaveCount(1);
-  await expect(form.locator('#consultationDocumentSummary .patient-document-month')).toContainText('3 files');
-  await expect(form.locator('#consultationDocumentSummary .patient-document-thumbnail')).toHaveCount(2);
-  const documentGallery = form.locator('#consultationDocumentSummary [data-patient-document-gallery]');
-  await documentGallery.locator('[data-document-search]').fill('consultation-photo');
-  await expect(documentGallery.locator('.patient-document-card:visible')).toHaveCount(2);
-  await documentGallery.locator('[data-document-search]').fill('');
-  await documentGallery.locator('[data-document-filter="image"]').click();
-  await expect(documentGallery.locator('.patient-document-card:visible')).toHaveCount(2);
-  await form.getByRole('button', { name: 'Save & print prescription' }).click();
-
-  await expect(page.locator('#patientRecordsModal')).toBeVisible();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('E2E doctor diagnosis');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('E2E prescribed tablet');
-  const savedEncounter = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return (saved.patientRecords || []).find((record: { patientId: string; prescriptionVersions?: unknown[] }) =>
-      record.patientId === 'patient-demo-2' && record.prescriptionVersions?.length);
-  });
-  expect(savedEncounter).toBeTruthy();
-  expect(savedEncounter.reports).toHaveLength(3);
-
-  await page.locator('#patientRecordsModal [data-close-modal]').click();
-  await page.locator('#doctorWorkspacePatient').getByRole('button', { name: 'Patient profile' }).click();
-  await expect(page.locator('#patientProfileModal')).toBeVisible();
-  await page.getByRole('tab', { name: /Documents/ }).click();
-  await expect(page.locator('#patientProfileContent .patient-document-month')).toHaveCount(1);
-  await expect(page.locator('#patientProfileContent .patient-document-thumbnail')).toHaveCount(2);
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E consultation note.txt');
-  await page.locator('#patientProfileModal [data-close-modal]').click();
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  await page.getByRole('button', { name: 'Complete visit' }).click();
-  await page.getByRole('button', { name: '＋ New consultation' }).click();
-  await expect(page.locator('#checkInModal')).toBeVisible();
-  await expect(page.locator('#checkInPatient')).toHaveValue('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.locator('#checkInForm [name="reason"]').fill('E2E follow-up visit');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-  await expect(page.locator('#doctorWorkspacePatient')).toContainText('E2E follow-up visit');
-  const patientVisitIds = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    const visitIds = (saved.patientRecords || [])
-      .filter((record: { patientId: string }) => record.patientId === 'patient-demo-2')
-      .map((record: { id: string }) => record.id);
-    const queueEncounterIds = (saved.queueTokens || [])
-      .filter((entry: { patientId: string }) => entry.patientId === 'patient-demo-2')
-      .map((entry: { encounterId: string }) => entry.encounterId);
-    return { visitIds, queueEncounterIds };
-  });
-  expect(patientVisitIds.queueEncounterIds).toHaveLength(2);
-  expect(new Set(patientVisitIds.queueEncounterIds).size).toBe(2);
-  expect(patientVisitIds.queueEncounterIds.every((id: string) => patientVisitIds.visitIds.includes(id))).toBe(true);
 });
 
-test('nurse workspace shows the current visit prescription and deducts linked stock when given', async ({ page }) => {
-  const visitDate = await page.evaluate(() => {
-    const date = new Date();
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+test('keeps the login gate visible if authorization data cannot load after login', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page, 'CLINIC_ADMIN', true);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm [name="password"]').press('Enter');
+
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(page.locator('.app')).toBeHidden();
+  await expect(page.locator('#cskLoginGateError')).toContainText('Unable to load authorized clinic data');
+});
+
+test('invalid clinic credentials stay on the sign-in screen', async ({ page }) => {
+  let loginRequestCount = 0;
+  await mockUnauthenticatedClinicApi(page);
+  await page.route('**/api/auth/login', async (route) => {
+    loginRequestCount += 1;
+    await route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ message: 'Invalid email or password.' }),
+    });
   });
-  await page.evaluate((date) => {
-    const key = 'csk-clinic-management-v1';
-    const state = JSON.parse(localStorage.getItem(key) || '{}');
-    const patient = {
-      id: 'nurse-e2e-patient',
-      code: 'CSK-NURSE-E2E',
-      name: 'E2E Nurse Patient',
-      phone: '9000000066',
-      gender: 'Female',
-      createdAt: new Date().toISOString(),
-    };
-    const medicine = {
-      id: 'nurse-e2e-medicine',
-      name: 'E2E clinic stock medicine',
-      category: 'Tablet',
-      quantity: 20,
-      reorder: 2,
-      price: 10,
-      expiry: '',
-    };
-    state.patients = [patient];
-    state.medicines = [medicine];
-    state.patientRecords = [...(state.patientRecords || []), {
-      id: 'nurse-e2e-old-encounter',
-      patientId: patient.id,
-      visitDate: '2020-01-01',
-      prescriptionVersions: [{
-        id: 'nurse-e2e-old-version',
-        revision: 1,
-        medications: [{ id: 'nurse-e2e-old-medication', name: 'Old prescription medicine' }],
-      }],
-    }, {
-      id: 'nurse-e2e-encounter',
-      patientId: patient.id,
-      visitDate: date,
-      doctorName: 'Dr. E2E',
-      diagnosis: 'Test diagnosis',
-      encounterType: 'OPD',
-      status: 'COMPLETED',
-      prescriptionVersions: [{
-        id: 'nurse-e2e-version',
-        revision: 1,
-        visitDate: date,
-        doctorName: 'Dr. E2E',
-        medications: [{
-          id: 'nurse-e2e-medication',
-          name: 'E2E prescribed medicine',
-          medicineId: medicine.id,
-          dosage: '1 tablet',
-          frequency: 'Twice daily',
-          route: 'Oral',
-          durationDays: 3,
-          quantity: 3,
-          section: 'TABLET',
-          dispenses: [],
-        }, {
-          id: 'nurse-e2e-custom-injection',
-          name: 'E2E custom injection',
-          section: 'INJECTION',
-          quantity: 1,
-          dispenses: [],
-        }],
-      }],
-    }];
-    state.queueTokens = [...(state.queueTokens || []), {
-      id: 'nurse-e2e-token',
-      patientId: patient.id,
-      patientName: patient.name,
-      tokenNumber: 77,
-      priority: 'NORMAL',
-      queueDate: date,
-      status: 'COMPLETED',
-      encounterId: 'nurse-e2e-encounter',
-      encounterType: 'OPD',
-      doctor: 'Dr. E2E',
-    }];
-    localStorage.setItem(key, JSON.stringify(state));
-  }, visitDate);
+
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('staff@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('InvalidPassword123!');
+  await page.locator('#cskLoginGateForm [name="accessCode"]').fill('123456');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+
+  await expect(page.locator('#cskLoginGateError')).toContainText('Invalid email or password.');
+  await expect(page.locator('#toast')).not.toContainText('Not saved');
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  expect(loginRequestCount).toBe(1);
+});
+
+test('patient records reload only after signing in again after a browser refresh', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html');
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page.locator('#sidebarUserName')).toHaveText('e2e admin');
+  await page.locator('#workspaceSwitcherToggle').click();
+  await expect(page.locator('#workspaceSwitcherToggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#adminWorkspaceOption')).toBeVisible();
+  await expect(page.locator('#doctorWorkspaceOption')).toBeVisible();
+  await expect(page.locator('#frontOfficeWorkspaceOption')).toBeVisible();
+  await expect(page.locator('#frontOfficeWorkspaceOption')).toContainText('Front Office + Nurse');
+  await expect(page.locator('.workspace-quick-link:not(.hidden)')).toHaveCount(3);
+  await page.locator('a[data-section="patients"]').click();
+  await page.locator('#patientSearch').waitFor();
+  await expect(page.locator('#patientResultCount')).toContainText('0 records');
+
+  await page.locator('#patients .patient-directory-actions [data-open-modal="patientModal"]').click();
+  await page.locator('#patientForm [name="firstName"]').fill('E2E Test');
+  await page.locator('#patientForm [name="lastName"]').fill('Patient');
+  await page.locator('#patientForm [name="gender"]').selectOption('Female');
+  await page.locator('#patientForm [name="phone"]').fill('9876543210');
+  await page.locator('#patientModal .patient-form-footer [data-patient-save-button]').click();
+
+  await expect(page.locator('#patientRegistrationSuccess')).toBeVisible();
+  await expect(page.locator('#registeredPatientName')).toHaveText('E2E Test Patient');
+  expect(api.loginRequests).toBe(1);
+  expect(api.loginAccessCodes).toEqual(['123456']);
+  expect(api.patients).toHaveLength(1);
+  expect(api.patientCreatePayload).toEqual({
+    fullName: 'E2E Test Patient',
+    mobile: '9876543210',
+    gender: 'FEMALE',
+  });
+
   await page.reload();
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(page.locator('.app')).toBeHidden();
 
-  await page.getByRole('link', { name: 'Nurse workspace' }).click();
-  await expect(page.locator('.nurse-overview-strip')).toHaveCSS('display', 'grid');
-  await page.locator('#nurseQueueSearch').fill('CSK-NURSE-E2E');
-  await expect(page.locator('#nurseWorkspaceQueue [data-nurse-select-token]')).toHaveCount(1);
-  await page.locator('#nurseQueueSearch').fill('no matching patient');
-  await expect(page.locator('#nurseQueueEmpty')).toBeVisible();
-  await page.locator('#nurseQueueSearch').clear();
-  await page.locator('[data-nurse-select-token="nurse-e2e-token"]').click();
-  const prescription = page.locator('#nurseWorkspacePatient');
-  await expect(prescription).toContainText('E2E prescribed medicine');
-  await expect(prescription).not.toContainText('Old prescription medicine');
-  await expect(prescription).toContainText('E2E custom injection');
-  await expect(prescription).toContainText('No linked clinic inventory item');
-  await expect(prescription.getByRole('button', { name: /Record administration/ })).toHaveCount(2);
-  await expect(prescription).toContainText('Prescribed quantity: 3');
-  await prescription.getByRole('button', { name: /Record administration/ }).first().click();
-  await page.locator('#medicationAdministrationForm [name="quantity"]').fill('2');
-  await page.getByRole('button', { name: 'Save nursing record' }).click();
-  await expect(prescription).toContainText('Administered 2 · 1 remaining');
-  const updatedInventory = await page.evaluate(() => {
-    const state = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return state.medicines[0].quantity;
-  });
-  expect(updatedInventory).toBe(18);
-  await prescription.getByRole('button', { name: /Record administration/ }).last().click();
-  await page.locator('#medicationAdministrationForm [name="status"]').selectOption('HELD');
-  await page.locator('#medicationAdministrationForm [name="reason"]').fill('Dose held for clinician review');
-  await page.getByRole('button', { name: 'Save nursing record' }).click();
-  await expect(prescription).toContainText('HELD');
-  const inventoryAfterHeldDose = await page.evaluate(() => {
-    const state = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return state.medicines[0].quantity;
-  });
-  expect(inventoryAfterHeldDose).toBe(18);
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
 
-  await page.goto('/apps/web/public/prototype/index.html');
-  await expect(page.getByRole('link', { name: 'Nurse workspace' })).toBeVisible();
-  await page.getByRole('link', { name: 'Nurse workspace' }).click();
-  await expect(page.locator('.nurse-overview-strip')).toHaveCSS('display', 'grid');
-  await page.locator('[data-nurse-select-token="nurse-e2e-token"]').click();
-  await expect(page.locator('#nurseWorkspacePatient')).toContainText('Administered 2 · 1 remaining');
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page.locator('#sidebarUserName')).toHaveText('e2e admin');
+  await expect(page.locator('#patientsTable')).toContainText('E2E Test Patient');
+  expect(api.loginRequests).toBe(2);
+  expect(api.patientListReads).toBeGreaterThanOrEqual(2);
+
+  await page.locator('#workspaceSwitcherToggle').click();
+  await page.locator('#doctorWorkspaceOption').focus();
+  await page.locator('#doctorWorkspaceOption').press('Enter');
+  await expect(page).toHaveURL(/workspace=doctor#doctor/);
+  await expect(page.locator('body')).toHaveClass(/workspace-doctor/);
+  await expect(page.locator('#doctor')).toBeVisible();
 });
 
-test('doctor saves immutable consultation prescription revisions and exports a PDF', async ({ page }) => {
-  const patientId = 'patient-demo-1';
-  const consultationId = '00000000-0000-4000-8000-000000000101';
-  let encounter: Record<string, unknown> | null = null;
-  const versions: Record<string, unknown>[] = [];
-
-  const recordsRoute = async (route: Route) => {
-    await route.fulfill({ json: encounter ? [encounter] : [] });
+test('doctor can review a queued patient, download a prescription PDF, and resume a saved draft before completion', async ({ page }) => {
+  test.setTimeout(120_000);
+  const api = await mockAuthenticatedClinicApi(page, 'DOCTOR');
+  const patient: TestPatient = {
+    id: '00000000-0000-4000-8000-000000000103',
+    patientCode: 'E2E-DOC-0001',
+    fullName: 'Guna S',
+    mobile: '9876543210',
+    gender: 'FEMALE',
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString(),
   };
-  const intakesRoute = async (route: Route) => {
-    await route.fulfill({ json: [] });
+  const encounterId = '00000000-0000-4000-8000-000000000104';
+  const queueEntry = {
+    id: '00000000-0000-4000-8000-000000000105',
+    patientId: patient.id,
+    patient: {
+      id: patient.id,
+      fullName: patient.fullName,
+      patientCode: patient.patientCode,
+      mobile: patient.mobile,
+      gender: patient.gender,
+      createdAt: patient.createdAt,
+    },
+    doctor: { id: '00000000-0000-4000-8000-000000000001', email: 'e2e-doctor@example.test' },
+    encounter: { id: encounterId, encounterType: 'OPD' },
+    tokenNumber: 3,
+    queueDate: new Date().toISOString(),
+    createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+    status: 'WAITING',
+    priority: 'URGENT',
+    reason: 'E2E doctor queue',
+    encounterType: 'OPD',
   };
-  const createConsultationRoute = async (route: Route) => {
-    const input = route.request().postDataJSON();
-    const version = {
-      ...input,
-      id: 'prescription-version-1',
+  const visitRecord = {
+    id: encounterId,
+    patientId: patient.id,
+    visitDate: new Date().toISOString(),
+    encounterType: 'OPD',
+    diagnosis: 'Test diagnosis',
+    bloodPressure: '',
+    systolicMmHg: '',
+    diastolicMmHg: '',
+    pulseBpm: '',
+    temperatureC: '',
+    temperatureF: '',
+    temperatureEnteredUnit: '',
+    spo2Percent: '',
+    cbgMgDl: '',
+    heightCm: '',
+    weightKg: '',
+    bmi: '',
+    vitalsRecord: {
+      bloodPressure: '120/80',
+      systolicMmHg: 120,
+      diastolicMmHg: 80,
+      pulseBpm: 72,
+      temperatureC: 37,
+      temperatureF: 98.6,
+      temperatureEnteredUnit: 'CELSIUS',
+      spo2Percent: 98,
+      cbgMgDl: 105,
+      heightCm: 165,
+      weightKg: 62,
+      bmi: 22.8,
+    },
+    prescriptionVersions: [{
+      id: '00000000-0000-4000-8000-000000000106',
       revision: 1,
       createdAt: new Date().toISOString(),
-      createdBy: { email: 'doctor@cskclinic.example' },
-      medications: [
-        ...input.injections.map((item: Record<string, unknown>) => ({ ...item, section: 'INJECTION' })),
-        ...input.nebulizations.map((item: Record<string, unknown>) => ({ ...item, section: 'NEBULIZATION' })),
-        ...input.tablets.map((item: Record<string, unknown>) => ({ ...item, section: 'TABLET' })),
-      ],
-    };
-    versions.push(version);
-    encounter = {
-      id: consultationId,
-      patientId,
-      encounterType: 'OPD',
-      status: 'OPEN',
-      visitDate: input.visitDate,
-      doctorName: input.doctorName,
-      diagnosis: input.diagnosisName,
-      symptoms: input.symptoms,
-      prescriptionItems: [],
-      vitalsRecords: [{
-        systolicMmHg: 120,
-        diastolicMmHg: 80,
-        pulseBpm: 72,
-        temperatureC: 37,
-        spo2Percent: null,
-        cbgMgDl: 97,
-        heightCm: 170,
-        weightKg: 65,
-        bmi: null,
+      doctorName: 'Dr. E2E',
+      diagnosisName: 'Test diagnosis',
+      medications: [{
+        section: 'TABLET',
+        name: 'Paracetamol',
+        dosage: '500 mg',
+        frequency: '1-0-1',
+        durationDays: 3,
+        quantity: 6,
+        instructions: 'After food',
       }],
-      reports: [],
-      prescriptionVersions: versions,
-    };
-    await route.fulfill({ json: version });
+      ivFluids: [],
+      investigations: [],
+    }],
   };
-  const updatePrescriptionRoute = async (route: Route) => {
-    const input = route.request().postDataJSON();
-    const version = {
-      ...input,
-      id: 'prescription-version-2',
-      revision: 2,
-      createdAt: new Date().toISOString(),
-      createdBy: { email: 'doctor@cskclinic.example' },
-      medications: [
-        ...input.injections.map((item: Record<string, unknown>) => ({ ...item, section: 'INJECTION' })),
-        ...input.nebulizations.map((item: Record<string, unknown>) => ({ ...item, section: 'NEBULIZATION' })),
-        ...input.tablets.map((item: Record<string, unknown>) => ({ ...item, section: 'TABLET' })),
-      ],
-    };
-    versions.unshift(version);
-    if (encounter) encounter = { ...encounter, prescriptionVersions: versions };
-    await route.fulfill({ json: version });
-  };
-  const installRoutes = async () => {
-    await page.route(`**/api/patients/${patientId}/records`, recordsRoute);
-    await page.route(`**/api/patients/${patientId}/intakes`, intakesRoute);
-    await page.route(`**/api/patients/${patientId}/consultations`, createConsultationRoute);
-    await page.route(`**/api/consultations/${consultationId}/prescriptions`, updatePrescriptionRoute);
-  };
-  await installRoutes();
+  api.patients.push(patient);
+  let completedQueueUpdates = 0;
 
-  await page.evaluate(() => {
-    localStorage.setItem('csk-clinic-api-token', 'e2e-doctor-token');
-    localStorage.setItem('csk-clinic-api-user', JSON.stringify({
-      id: 'e2e-doctor',
-      email: 'doctor@cskclinic.example',
-      role: 'DOCTOR',
-    }));
-  });
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'Aisha Nair' })
-    .locator('[data-open-patient-records]').click();
-  await page.getByRole('button', { name: '＋ New consultation' }).click();
-  await page.locator('#consultationPrescriptionForm [name="doctorName"]').fill('Dr. E2E');
-  await page.locator('#consultationPrescriptionForm [name="diagnosisName"]').fill('Acute review');
-  await page.locator('#consultationPrescriptionForm [name="symptomName"]').fill('Headache');
-  await page.locator('#consultationPrescriptionForm [name="clinicalObservations"]').fill('Alert and oriented');
-  await page.locator('#consultationPrescriptionForm [name="otherNotes"]').fill('Review symptoms in five days');
-
-  await page.locator('[data-consultation-tab="prescription"]').click();
-  await page.locator('#prescriptionOutputLanguage').selectOption('english');
-  await page.locator('[data-rx-custom="tablets"]').click();
-  const tablet = page.locator('[data-rx-rows="tablets"] .rx-medication-row');
-  const medicineName = tablet.locator('[name="name"]');
-  await medicineName.fill('para');
-  await expect(tablet.locator('.rx-medicine-autocomplete [role="option"]').first()).toContainText('Paracetamol 500 mg');
-  await medicineName.press('ArrowDown');
-  await medicineName.press('Enter');
-  await expect(medicineName).toHaveValue('Paracetamol 500 mg');
-  await medicineName.fill('Custom tablet');
-  await tablet.locator('[name="genericName"]').fill('Example generic');
-  await tablet.locator('[name="brand"]').fill('Example brand');
-  await tablet.locator('[name="manufacturer"]').fill('Example company');
-  await tablet.locator('[name="dosage"]').fill('650 mg');
-  await tablet.locator('[name="frequencyFormat"]').selectOption('3');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('1');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('0');
-  await tablet.locator('[name="frequencyNight"]').selectOption('1');
-  await expect(tablet.locator('[data-rx-frequency-preview]')).toHaveText('1-0-1');
-  await tablet.locator('[name="durationPreset"]').selectOption('5');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('10');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('½');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('0');
-  await tablet.locator('[name="frequencyNight"]').selectOption('½');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('5');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('¼');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('¾');
-  await tablet.locator('[name="frequencyNight"]').selectOption('1½');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('13');
-  await tablet.locator('[name="frequencyFormat"]').selectOption('4');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('1');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('1');
-  await tablet.locator('[name="frequencyEvening"]').selectOption('1');
-  await tablet.locator('[name="frequencyNight"]').selectOption('1');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('20');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('1');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('0');
-  await tablet.locator('[name="frequencyEvening"]').selectOption('0');
-  await tablet.locator('[name="frequencyNight"]').selectOption('1');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('10');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('0');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('0');
-  await tablet.locator('[name="frequencyEvening"]').selectOption('0');
-  await tablet.locator('[name="frequencyNight"]').selectOption('1');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('5');
-  await tablet.locator('[name="frequencyMode"]').selectOption('custom');
-  await tablet.locator('[name="frequencyCustom"]').fill('As needed');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('');
-  await tablet.locator('[name="frequencyCustom"]').fill('Once daily');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('5');
-  await tablet.locator('[name="dosage"]').fill('1 tablet');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('5');
-  await tablet.locator('[name="frequencyMode"]').selectOption('slots');
-  await tablet.locator('[name="frequencyFormat"]').selectOption('4');
-  await tablet.locator('[name="frequencyMorning"]').selectOption('1');
-  await tablet.locator('[name="frequencyAfternoon"]').selectOption('1');
-  await tablet.locator('[name="frequencyEvening"]').selectOption('1');
-  await tablet.locator('[name="frequencyNight"]').selectOption('1');
-  await tablet.locator('[name="route"]').selectOption('Oral');
-  await tablet.locator('[name="foodTiming"]').selectOption('After Food (PC)');
-  await tablet.locator('[name="startFromPreset"]').selectOption('Tomorrow');
-  await expect(tablet.locator('[name="quantity"]')).toHaveValue('20');
-
-  await page.locator('.rx-additional-orders summary').click();
-  await page.locator('#addIvFluid').click();
-  const fluid = page.locator('#ivFluidRows .rx-structured-row');
-  await fluid.locator('[name="type"]').selectOption('RL');
-  await fluid.locator('[name="quantityMl"]').fill('500');
-  await fluid.locator('[name="flowRate"]').fill('60 ml/hour');
-  await fluid.locator('[name="duration"]').fill('4 hours');
-  await page.locator('[data-consultation-tab="investigations"]').click();
-  await page.locator('#addInvestigation').click();
-  const investigation = page.locator('#investigationRows .rx-structured-row');
-  await investigation.locator('[name="category"]').selectOption('Blood test');
-  await investigation.locator('[name="name"]').fill('Complete blood count');
-  await page.locator('[data-consultation-tab="prescription"]').click();
-  await page.locator('#consultationPrescriptionForm [name="advice"]').fill('Rest and monitor symptoms');
-  await page.locator('#consultationPrescriptionForm [name="dietaryAdvice"]').fill('Maintain hydration');
-  await page.locator('#consultationPrescriptionForm [name="nextVisitDate"]').fill('2026-11-29');
-  await page.locator('#consultationPrescriptionForm [name="followUpType"]').selectOption('Telehealth');
-  await page.locator('#consultationPrescriptionForm [name="followUpInstructions"]').fill('Return if symptoms worsen');
-  await page.getByRole('button', { name: '＋ Add injection / procedure' }).click();
-  const injection = page.locator('[data-rx-rows="injections"] .rx-medication-row');
-  await injection.locator('[name="name"]').fill('Example injection');
-  await injection.locator('[name="dosage"]').fill('1 mL');
-  await injection.locator('[name="route"]').selectOption('IM');
-  await injection.locator('[name="frequency"]').selectOption('Once');
-  for (let index = 1; index <= 18; index += 1) {
-    await page.locator('[data-rx-custom="tablets"]').click();
-    const additionalTablet = page.locator('[data-rx-rows="tablets"] .rx-medication-row').nth(index);
-    await additionalTablet.locator('[name="name"]').fill(`Continuation medicine ${index}`);
-    await additionalTablet.locator('[name="dosage"]').fill('1 tablet');
-    await additionalTablet.locator('[name="frequencyMorning"]').selectOption('1');
-    await additionalTablet.locator('[name="durationPreset"]').selectOption('3');
-    await additionalTablet.locator('[name="foodTiming"]').selectOption('With food');
-  }
-  await page.locator('[data-consultation-tab="advice"]').click();
-  await page.locator('#consultationPrescriptionForm [name="referralHospitalName"]').fill('CSK General Hospital');
-  await page.getByRole('button', { name: 'Save prescription' }).click();
-
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Prescription history');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Custom tablet');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Complete blood count');
-  await page.unrouteAll({ behavior: 'wait' });
-  const templateResponse = await page.context().request.get(new URL('/assets/csk-prescription-template.png', page.url()).toString());
-  expect(templateResponse.ok()).toBe(true);
-  expect(templateResponse.headers()['content-type']).toContain('image/png');
-  const viewPopupPromise = page.waitForEvent('popup');
-  await page.locator('[data-prescription-view="prescription-version-1"]').click();
-  const viewPopup = await viewPopupPromise;
-  await viewPopup.bringToFront();
-  await expect(viewPopup).toHaveTitle(/Aisha Nair - Prescription/);
-  await expect(viewPopup.locator('body')).toContainText('Evening');
-  const templateImage = viewPopup.locator('.prescription-page').first().locator('.template-image');
-  await expect(templateImage).toHaveAttribute('src', /assets\/csk-prescription-template\.png/);
-  await templateImage.evaluate((image: HTMLImageElement) => image.decode());
-  await expect(templateImage).toHaveJSProperty('naturalWidth', 1054);
-  await expect(viewPopup.locator('.vital-bp').first()).toHaveText('120/80');
-  await expect(viewPopup.locator('.vital-temperature').first()).toHaveText('98.6 / 37');
-  await expect(viewPopup.locator('.vital-bmi').first()).toHaveText('22.5');
-  await expect(viewPopup.locator('.vital-spo2')).toHaveCount(0);
-  await expect(viewPopup.locator('body')).toContainText('Custom tablet');
-  await expect(viewPopup.locator('body')).toContainText('Example injection');
-  await expect(viewPopup.locator('body')).toContainText('After Food (PC)');
-  await expect(viewPopup.locator('body')).toContainText('Oral');
-  await expect(viewPopup.locator('.investigations').first()).toContainText('Complete blood count');
-  await expect(viewPopup.locator('.referral-details').first()).toContainText('CSK General Hospital');
-  await expect(viewPopup.locator('.rx-instructions')).toContainText('Advice: Rest and monitor symptoms');
-  expect(await viewPopup.locator('.prescription-page').count()).toBeGreaterThan(1);
-  const recordingPath = process.env.CSK_PRESCRIPTION_VIDEO_PATH;
-  if (recordingPath) {
-    expect(await viewPopup.evaluate(() => document.visibilityState)).toBe('visible');
-    const viewport = viewPopup.viewportSize() || { width: 1280, height: 800 };
-    const scale = Math.min(1, 1280 / viewport.width);
-    const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
-    await viewPopup.screencast.start({
-      path: recordingPath,
-      size: { width: even(viewport.width * scale), height: even(viewport.height * scale) },
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api/, '');
+    const json = (body: unknown, status = 200) => route.fulfill({
+      status,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
     });
-    try {
-      await viewPopup.screencast.showActions();
-      await viewPopup.screencast.showChapter('Original template with patient data', { duration: 1800 });
-      await viewPopup.waitForTimeout(2000);
-      await viewPopup.screencast.showChapter('Prescription continuation', { duration: 1800 });
-      await viewPopup.locator('.prescription-page').nth(1).scrollIntoViewIfNeeded();
-      await viewPopup.waitForTimeout(2000);
-      await viewPopup.screencast.showChapter('Instructions and follow-up', { duration: 1800 });
-      await viewPopup.locator('.rx-instructions').scrollIntoViewIfNeeded();
-      await viewPopup.waitForTimeout(2000);
-    } finally {
-      await viewPopup.screencast.stop();
+
+    if (path === '/appointments/queue') return json([queueEntry]);
+    if (path === `/appointments/queue/${queueEntry.id}/status`) {
+      const requestBody = JSON.parse(route.request().postData() || '{}') as { status?: string };
+      queueEntry.status = requestBody.status || queueEntry.status;
+      if (queueEntry.status === 'COMPLETED') completedQueueUpdates += 1;
+      return json(queueEntry);
     }
-  }
-  await viewPopup.close();
-  await installRoutes();
-  expect(versions).toHaveLength(1);
-  expect(versions[0].tablets[0]).toMatchObject({
-    name: 'Custom tablet',
-    genericName: 'Example generic',
-    frequency: '1-1-1-1',
-    morning: true,
-    afternoon: true,
-    evening: true,
-    night: true,
-    foodTiming: 'After Food (PC)',
-    route: 'Oral',
-    startFrom: 'Tomorrow',
-    quantity: 20,
+    if (path === `/patients/${patient.id}`) return json(patient);
+    if (path === `/patients/${patient.id}/records`) return json([visitRecord]);
+    if (path === `/patients/${patient.id}/history`) {
+      return json({ medicalConditions: [], familyHistoryMembers: [] });
+    }
+    if (path === `/patients/${patient.id}/vitals`) return json([]);
+    if (path === `/patients/${patient.id}/external-records`) return json([]);
+    if (path === `/nursing/queue/${queueEntry.id}/intake`) return json({ message: 'Intake unavailable.' }, 403);
+    return route.fallback();
   });
-  expect(versions[0].injections).toEqual([expect.objectContaining({
-    name: 'Example injection',
-    dosage: '1 mL',
-    route: 'IM',
-    frequency: 'Once',
-  })]);
-  expect(versions[0].doctorNotes).toContain('Advice: Rest and monitor symptoms');
-  expect(versions[0].doctorNotes).toContain('Dietary advice: Maintain hydration');
-  expect(versions[0].followUpInstructions).toBe('Telehealth — Return if symptoms worsen');
 
-  await expect(page.locator('[data-prescription-revision="prescription-version-1"]')).toHaveText('Edit');
-  await page.locator('[data-prescription-revision="prescription-version-1"]').click();
-  await expect(page.locator('#consultationPrescriptionTitle')).toHaveText('Edit prescription · revision 2');
-  await page.locator('#consultationPrescriptionForm [name="otherNotes"]').fill('Updated follow-up note');
-  const savedPrintPopupPromise = page.waitForEvent('popup');
-  await page.getByRole('button', { name: 'Save & print prescription' }).click();
-  const savedPrintPopup = await savedPrintPopupPromise;
-  await expect(savedPrintPopup).toHaveTitle(/Aisha Nair - Prescription/);
-  await savedPrintPopup.close();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Version 1');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Version 2');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Updated follow-up note');
-  expect(versions).toHaveLength(2);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-doctor@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
 
-  const downloadPopupPromise = page.waitForEvent('popup');
-  await page.locator('[data-prescription-download="prescription-version-2"]').click();
-  const downloadPopup = await downloadPopupPromise;
-  await expect(downloadPopup).toHaveTitle(/Aisha Nair - Prescription/);
-  await expect(downloadPopup.locator('body')).toContainText('Custom tablet');
-  await downloadPopup.close();
-  const printPromise = page.waitForEvent('popup');
-  await page.locator('[data-prescription-print="prescription-version-2"]').click();
-  const printPage = await printPromise;
-  await expect(printPage).toHaveTitle(/Aisha Nair - Prescription/);
-  await printPage.close();
+  await expect(page.locator('#doctorWorkspaceClinicianName')).toHaveText('e2e doctor');
+  const queuePatient = page.locator(`[data-doctor-select-token="${queueEntry.id}"]`);
+  await expect(queuePatient).toBeVisible();
+  await expect(queuePatient).toContainText('Urgent priority');
+  await expect(queuePatient).toContainText(/In queue · \d+ min/);
+  await queuePatient.click();
+  await expect(page.locator('#doctorWorkspacePatient .doctor-patient-header h2')).toContainText('Guna S');
+  await expect(page.locator('.doctor-safety-summary')).toContainText('Allergy status');
+  await expect(page.locator('.doctor-safety-summary')).toContainText('Not confirmed');
+  await expect(page.locator(`[data-doctor-open-consultation="${queueEntry.id}"]`)).toHaveCount(0);
+  await expect(page.locator(`[data-prescription-download="00000000-0000-4000-8000-000000000106"]`)).toBeVisible();
 
-  await page.getByRole('button', { name: '＋ New consultation' }).click();
-  await page.locator('#consultationPrescriptionForm [name="doctorName"]').fill('Dr. Unsaved');
-  const cancelDialogPromise = page.waitForEvent('dialog').then(async (dialog) => {
-    const message = dialog.message();
-    await dialog.accept();
-    return message;
-  });
-  await expect(page.locator('#toast')).toBeHidden();
-  await page.locator('#consultationPrescriptionModal').getByRole('button', { name: 'Cancel', exact: true }).click();
-  expect(await cancelDialogPromise).toContain('Discard unsaved consultation changes');
-  await expect(page.locator('#consultationPrescriptionModal')).toBeHidden();
-  expect(versions).toHaveLength(2);
-});
-
-test('patient, appointment, billing, and inventory screens fit required viewport sizes', async ({ page }) => {
-  const viewports = [
-    { width: 1920, height: 1080 },
-    { width: 1440, height: 900 },
-    { width: 1366, height: 768 },
-    { width: 1024, height: 768 },
-    { width: 768, height: 1024 },
-    { width: 390, height: 844 },
-    { width: 360, height: 800 },
-  ];
-  for (const { width, height } of viewports) {
-    await page.setViewportSize({ width, height });
-
-    for (const section of ['overview', 'patients', 'appointments', 'billing', 'pharmacy', 'consumables', 'reports', 'settings']) {
-      if (section === 'appointments') {
-        await page.goto('/#appointments');
-        await page.reload();
-      } else {
-        await page.evaluate((sectionId) => {
-          document.querySelector(`.nav-link[data-section="${sectionId}"]`)?.click();
-        }, section);
-      }
-      await expect(page.locator(`#${section}`)).toHaveClass(/active/);
-      if (section === 'pharmacy') {
-        await page.locator('#pharmacy [data-pharmacy-tab="inventory"]').first().click();
-      }
-
-      const table = page.locator(`#${section} .table-scroll table:visible`).first();
-      if (await table.count()) {
-        await expect(table).toBeVisible();
-        const tableContainer = table.locator('xpath=..');
-        const tableLayout = await tableContainer.evaluate((element) => ({
-          fits: element.scrollWidth <= element.clientWidth,
-          overflowX: getComputedStyle(element).overflowX,
-        }));
-        if (width <= 430) {
-          expect(tableLayout.fits, `${section} table should fit at ${width}px`).toBe(true);
-        } else if (!tableLayout.fits) {
-          expect(['auto', 'scroll']).toContain(tableLayout.overflowX);
-        }
-
-        if (section === 'patients') {
-          const labeledCellCount = await table.locator('tbody td[data-label]').count();
-          expect(labeledCellCount, `patient cells should have mobile labels at ${width}px`).toBeGreaterThan(0);
-        }
-      }
-
-      const pageFits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-      expect(pageFits, `${section} should not overflow at ${width}px`).toBe(true);
-
-      if (section === 'patients' && width === 390) {
-        await table.locator('[data-preview-patient]').first().click();
-        const drawer = page.locator('#patientPreviewDrawer');
-        await expect(drawer).toBeVisible();
-        const drawerFits = await drawer.evaluate((element) => element.getBoundingClientRect().right <= window.innerWidth);
-        expect(drawerFits).toBe(true);
-        await page.locator('#closePatientPreview').click();
-      }
-
-      if (section === 'consumables' && width === 360) {
-        await page.locator('#openConsumableModal').click();
-        const modal = page.locator('#consumableModal .modal');
-        await expect(modal).toBeVisible();
-        const modalFits = await modal.evaluate((element) => element.getBoundingClientRect().width <= window.innerWidth);
-        expect(modalFits).toBe(true);
-        await page.locator('#consumableModal [data-close-modal]').first().click();
-      }
-    }
-
-    for (const [url, section] of [
-      ['/index.html?workspace=doctor#doctor', 'doctor'],
-      ['/index.html#nurse', 'nurse'],
-    ]) {
-      await page.goto(url);
-      await expect(page.locator(`#${section}`)).toHaveClass(/active/);
-      const workspaceFits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-      expect(workspaceFits, `${section} workspace should not overflow at ${width}px`).toBe(true);
-    }
-  }
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('.nav-link[data-section="patients"]').evaluate((element) => element.click());
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  const registrationModal = page.locator('#patientModal .patient-registration-modal');
-  const registrationFits = await registrationModal.evaluate((element) =>
-    element.getBoundingClientRect().right <= window.innerWidth && element.scrollWidth <= element.clientWidth + 1);
-  expect(registrationFits).toBe(true);
-  await page.locator('#patientModal').getByRole('button', { name: 'Cancel' }).click();
-
-  await page.locator('#patientsTable tr').first().getByRole('button', { name: 'View' }).click();
-  await expect(page.locator('.patient-profile-dashboard')).toBeVisible();
-  const profileFits = await page.locator('.patient-profile-dashboard').evaluate((element) =>
-    element.scrollWidth <= element.clientWidth + 1);
-  expect(profileFits).toBe(true);
-});
-
-test('tablet report sections fit without internal grid overflow', async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 900 });
-  await page.locator('.nav-link[data-section="reports"]').evaluate((element) => element.click());
-  await expect(page.getByRole('heading', { name: 'Reports & analytics' })).toBeVisible();
-
-  const overflowingSections = await page.locator('#reports .report-section').evaluateAll((sections) =>
-    sections.filter((section) => section.getBoundingClientRect().width > 0 && section.scrollWidth > section.clientWidth + 1)
-      .map((section) => section.querySelector('h2')?.textContent || 'unnamed report section'));
-  expect(overflowingSections).toEqual([]);
-
-  const pageFits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-  expect(pageFits).toBe(true);
-});
-
-test('adds more demo patients and records when opening older saved browser data', async ({ page }) => {
   await page.evaluate(() => {
-    localStorage.setItem('csk-clinic-management-v1', JSON.stringify({
-      demoDataVersion: 0,
-      patients: [{
-        id: 'legacy-local-patient',
-        code: 'LEGACY-001',
-        name: 'Existing Local Patient',
-        phone: '9000000011',
-        status: 'Active',
-        createdAt: new Date().toISOString(),
-      }],
-      settings: {},
+    localStorage.setItem('cskClinicPrescriptionPrintCalibration', JSON.stringify({
+      rxYmm: 111,
+      fields: {
+        visitDateDay: { xMm: 24, underlineYmm: 77, adjustXmm: 0, adjustYmm: 0 },
+        patientName: { xMm: 25, underlineYmm: 91, adjustXmm: 0, adjustYmm: 0 },
+        patientAge: { xMm: 30, underlineYmm: 102, adjustXmm: 0, adjustYmm: 0 },
+        patientGender: { xMm: 52, underlineYmm: 102, adjustXmm: 0, adjustYmm: 0 },
+        followUpDateDay: { xMm: 155, underlineYmm: 77, adjustXmm: 0, adjustYmm: 0 },
+      },
     }));
   });
-  await page.reload();
-
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await expect(page.locator('#patientsTable')).toContainText('Existing Local Patient');
-  await expect(page.locator('#patientsTable')).toContainText('Maya Krishnan');
-  await expect(page.locator('#patientsTable tr', { hasText: 'Maya Krishnan' })).toHaveCount(1);
-  await page.locator('#patientsTable tr', { hasText: 'Aisha Nair' })
-    .getByRole('button', { name: 'Visits' }).click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Hypertension follow-up');
-  await expect(page.locator('#patientIntakeHistory')).toContainText('Headache and high home BP readings');
-  await page.locator('#patientRecordsModal [data-close-modal]').first().click();
-
-  await page.reload();
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await expect(page.locator('#patientsTable tr', { hasText: 'Maya Krishnan' })).toHaveCount(1);
-});
-
-test('patient registration blocks whitespace-only names and mobile numbers', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  const name = page.locator('#patientForm [name="firstName"]');
-  const phone = page.locator('#patientForm [name="phone"]');
-  await page.locator('#patientForm [name="gender"]').selectOption('Unspecified');
-
-  await name.fill('   ');
-  await phone.fill('9000000012');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  await expect(page.locator('#patientNameError')).toHaveText('Enter the patient first name.');
-
-  await name.fill('E2E Valid Patient');
-  await phone.fill('       ');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  await expect(page.locator('#patientPhoneError')).toHaveText('Enter the patient mobile number.');
-
-  await phone.fill('9000000012');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  await expect(page.locator('#patientsTable')).toContainText('E2E Valid Patient');
-});
-
-test('patient registration saves and resumes a draft, then shows the patient profile', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Draft Patient');
-  await page.locator('#patientForm [name="gender"]').selectOption('Unspecified');
-  await expect(page.locator('#patientAgePreview')).toContainText('Age calculated');
-  await page.locator('#patientForm [name="dob"]').fill('1990-01-01');
-  await expect(page.locator('#patientAgePreview')).toContainText('Age');
-  await expect(page.locator('#patientCodePreview')).toContainText('A01 · preview');
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.locator('#toast')).toHaveText('Patient registration draft saved.');
-  await page.locator('#openPatientDrafts').click();
-  await expect(page.locator('#patientDraftList')).toContainText('E2E Draft Patient');
-  await page.locator('#patientDraftList').getByRole('button', { name: 'Resume' }).click();
-  await expect(page.locator('#patientForm [name="firstName"]')).toHaveValue('E2E');
-  await expect(page.locator('#patientForm [name="lastName"]')).toHaveValue('Draft Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000021');
-  await page.locator('#patientForm [name="dob"]').fill('1990-01-01');
-  await page.locator('#patientForm [name="emergencyContactName"]').fill('E2E Contact');
-  await page.locator('#patientForm [name="emergencyPhone"]').fill('9000000022');
-  await page.locator('#patientForm [name="notes"]').fill('E2E allergy detail');
-  await page.locator('#patientForm [name="medicalHistory"]').fill('E2E condition and surgical history');
-  await page.locator('#patientForm [name="surgicalHistory"]').fill('E2E prior procedure history');
-  await page.locator('#patientForm [name="familyHistory"]').fill('E2E family health history');
-  await page.locator('#patientForm [name="currentMedications"]').fill('E2E current medicine and dose');
-  await page.getByRole('button', { name: 'Save & open profile' }).click();
-  await expect(page.getByRole('heading', { name: 'E2E Draft Patient', level: 3 })).toBeVisible();
-  await expect(page.locator('.patient-profile-dashboard')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Personal details', level: 3 })).toBeVisible();
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E Contact');
-  await expect(page.locator('#patientProfileContent')).toContainText('9000000022');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E allergy detail');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E condition and surgical history');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E prior procedure history');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E family health history');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E current medicine and dose');
-  await page.getByRole('tab', { name: /Visit history/ }).click();
-  await expect(page.locator('#patientProfileContent')).toContainText('No visits recorded');
-  await page.getByRole('tab', { name: /Appointments/ }).click();
-  await expect(page.locator('#patientProfileContent')).toContainText('No appointments');
-  await page.getByRole('tab', { name: /Billing/ }).click();
-  await expect(page.locator('#patientProfileContent')).toContainText('No billing history');
-  await page.getByRole('tab', { name: /Overview/ }).click();
-  await page.locator('#patientProfileModal').getByRole('button', { name: 'Schedule appointment' }).click();
-  const patientId = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return records.patients.find((patient: { name: string }) => patient.name === 'E2E Draft Patient')?.id;
-  });
-  await expect(page.locator('#appointmentForm [name="patientId"]')).toHaveValue(patientId);
-  await page.locator('#appointmentModal').getByRole('button', { name: 'Cancel' }).click();
-  await page.locator('#patientsTable tr', { hasText: 'E2E Draft Patient' }).getByRole('button', { name: 'View' }).click();
-  await page.locator('#patientProfileModal').getByRole('button', { name: 'Edit patient details' }).click();
-  await expect(page.locator('#patientForm [name="emergencyContact"]')).toHaveValue('E2E Contact · 9000000022');
-  await expect(page.locator('#patientForm [name="notes"]')).toHaveValue('E2E allergy detail');
-  await expect(page.locator('#patientForm [name="medicalHistory"]')).toHaveValue('E2E condition and surgical history');
-  await expect(page.locator('#patientForm [name="surgicalHistory"]')).toHaveValue('E2E prior procedure history');
-  await expect(page.locator('#patientForm [name="familyHistory"]')).toHaveValue('E2E family health history');
-  await expect(page.locator('#patientForm [name="currentMedications"]')).toHaveValue('E2E current medicine and dose');
-  await page.locator('#patientForm').getByRole('button', { name: 'Save patient' }).click();
-  await expect(page.locator('#patientDraftCount')).toHaveText('0');
-});
-
-test('patient registration warns and requires explicit confirmation for possible duplicates', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Existing Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000031');
-  await page.locator('#patientForm [name="gender"]').selectOption('Unspecified');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  const beforeCount = await page.locator('#patientsTable tr').count();
-
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Possible Duplicate');
-  await page.locator('#patientForm [name="phone"]').fill('9000000031');
-  await page.locator('#patientForm [name="gender"]').selectOption('Unspecified');
-  await expect(page.locator('#patientDuplicateWarning')).toBeVisible();
-  await expect(page.locator('#patientDuplicateWarning')).toContainText('E2E Existing Patient');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  await expect(page.locator('#toast')).toHaveText('Check for an existing patient and confirm before continuing.');
-  await expect(page.locator('#patientsTable tr')).toHaveCount(beforeCount);
-  await page.locator('#patientDuplicateConfirmed').check();
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  await expect(page.locator('#patientsTable')).toContainText('E2E Possible Duplicate');
-  await expect(page.locator('#patientsTable tr')).toHaveCount(beforeCount + 1);
-  await page.locator('#patientSearch').fill('9000000031');
-  await expect(page.locator('#patientsTable')).toContainText('E2E Existing Patient');
-  await expect(page.locator('#patientsTable')).toContainText('E2E Possible Duplicate');
-});
-
-test('patient deletion archives history and supports restoring the record', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  const patientRow = page.locator('#patientsTable tr', { hasText: 'Rohan Mehta' });
-  page.on('dialog', (dialog) => dialog.accept());
-
-  await patientRow.getByRole('button', { name: 'Delete' }).click();
-  await expect(patientRow).toContainText('Archived');
-  await expect(patientRow.getByRole('button', { name: 'Restore' })).toBeVisible();
-  await expect(patientRow.getByRole('button', { name: 'Check in' })).toHaveCount(0);
-
-  await page.locator('#patientStatusFilter').selectOption('Inactive');
-  await expect(page.locator('#patientsTable tr')).toHaveCount(1);
-  await patientRow.getByRole('button', { name: 'Restore' }).click();
-  await expect(page.locator('#patientsTable tr')).toHaveCount(0);
-  await page.locator('#patientStatusFilter').selectOption('Active');
-  await expect(page.locator('#patientsTable tr')).toHaveCount(7);
-  await expect(page.locator('#patientsTable tr', { hasText: 'Rohan Mehta' })).not.toContainText('Archived');
-});
-
-test('outside-provider history supports structured records, attachments, edits, and doctor review', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: 'Add patient', exact: true }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Outside History Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000042');
-  await page.locator('#patientForm [name="gender"]').selectOption('Unspecified');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  const patientRow = page.locator('#patientsTable tr', { hasText: 'E2E Outside History Patient' });
-  await expect(patientRow.locator('td').first().locator('small')).toContainText(/[A-Z]+\d+/);
-  await expect(page.getByRole('columnheader', { name: 'Medical alerts' })).toBeVisible();
-  await patientRow.locator('[data-open-patient-records]').click();
-  await expect(page.locator('#patientRecordsModal')).toBeVisible();
-  await page.locator('#patientRecordsModal [data-close-modal]').first().click();
-  await patientRow.locator('[data-open-patient-external-records]').click();
-
-  await expect(page.getByRole('tab', { name: /Outside records/, selected: true })).toBeVisible();
-  await page.getByRole('button', { name: '＋ Add outside record' }).click();
-  await page.locator('#externalMedicalRecordForm [name="recordDate"]').fill('2023-02-14');
-  await page.locator('#externalMedicalRecordForm [name="recordType"]').selectOption({ label: 'Discharge summary' });
-  await page.locator('#externalMedicalRecordForm [name="doctorName"]').fill('Dr. E2E Previous');
-  await page.locator('#externalMedicalRecordForm [name="facilityName"]').fill('E2E Outside Hospital');
-  await page.locator('#externalMedicalRecordForm [name="diagnosis"]').fill('Outside diagnosis');
-  await page.locator('#externalMedicalRecordForm [name="treatment"]').fill('Outside treatment plan');
-  await page.locator('#externalMedicalRecordForm [name="medications"]').fill('Medicine X, once daily');
-  await page.locator('#externalMedicalRecordForm [name="investigations"]').fill('CBC report');
-  await page.locator('#externalMedicalRecordForm [name="notes"]').fill('History supplied by previous provider');
-  await page.locator('#externalMedicalRecordForm [name="attachment"]').setInputFiles({
-    name: 'outside-report.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('Synthetic outside provider report.'),
-  });
-  await page.getByRole('button', { name: 'Save outside record' }).click();
-  await expect(page.locator('#toast')).toHaveText('Outside-provider record saved.');
-  await expect(page.locator('#patientProfileContent')).toContainText('Outside diagnosis');
-  await expect(page.locator('#patientProfileContent')).toContainText('outside-report.txt');
-
-  await page.getByRole('button', { name: 'Edit all details' }).click();
-  await expect(page.locator('#externalRecordCurrentFile')).toContainText('outside-report.txt');
-  await expect(page.locator('#externalMedicalRecordForm [name="recordDate"]')).toHaveValue('2023-02-14');
-  await expect(page.locator('#externalMedicalRecordForm [name="recordType"]')).toHaveValue('Discharge summary');
-  await expect(page.locator('#externalMedicalRecordForm [name="doctorName"]')).toHaveValue('Dr. E2E Previous');
-  await expect(page.locator('#externalMedicalRecordForm [name="facilityName"]')).toHaveValue('E2E Outside Hospital');
-  await expect(page.locator('#externalMedicalRecordForm [name="diagnosis"]')).toHaveValue('Outside diagnosis');
-  await expect(page.locator('#externalMedicalRecordForm [name="treatment"]')).toHaveValue('Outside treatment plan');
-  await expect(page.locator('#externalMedicalRecordForm [name="medications"]')).toHaveValue('Medicine X, once daily');
-  await expect(page.locator('#externalMedicalRecordForm [name="investigations"]')).toHaveValue('CBC report');
-  await expect(page.locator('#externalMedicalRecordForm [name="notes"]')).toHaveValue('History supplied by previous provider');
-  await page.locator('#externalMedicalRecordForm [name="recordDate"]').fill('2023-02-13');
-  await page.locator('#externalMedicalRecordForm [name="recordType"]').selectOption('Consultation');
-  await page.locator('#externalMedicalRecordForm [name="doctorName"]').fill('Dr. E2E Updated');
-  await page.locator('#externalMedicalRecordForm [name="facilityName"]').fill('E2E Updated Hospital');
-  await page.locator('#externalMedicalRecordForm [name="diagnosis"]').fill('Updated outside diagnosis');
-  await page.locator('#externalMedicalRecordForm [name="treatment"]').fill('Updated outside treatment');
-  await page.locator('#externalMedicalRecordForm [name="medications"]').fill('Medicine Y, twice daily');
-  await page.locator('#externalMedicalRecordForm [name="investigations"]').fill('Updated CBC and imaging');
-  await page.locator('#externalMedicalRecordForm [name="notes"]').fill('Updated outside provider history');
-  await page.locator('#externalMedicalRecordForm [name="attachment"]').setInputFiles({
-    name: 'outside-report-updated.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('Updated synthetic outside provider report.'),
-  });
-  await page.getByRole('button', { name: 'Update outside record' }).click();
-  await expect(page.locator('#toast')).toHaveText('Outside-provider record updated.');
-  await expect(page.locator('#patientProfileContent')).toContainText('Updated outside diagnosis');
-  await expect(page.locator('#patientProfileContent')).toContainText('Updated outside treatment');
-  await expect(page.locator('#patientProfileContent')).toContainText('Medicine Y, twice daily');
-  await expect(page.locator('#patientProfileContent')).toContainText('Updated CBC and imaging');
-  await expect(page.locator('#patientProfileContent')).toContainText('Updated outside provider history');
-  await expect(page.locator('#patientProfileContent')).toContainText('Dr. E2E Updated');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E Updated Hospital');
-  await expect(page.locator('#patientProfileContent')).toContainText('outside-report-updated.txt');
-  const updatedOutsideRecord = await page.evaluate(() => {
-    const data = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    const patient = data.patients.find((item: { name: string }) => item.name === 'E2E Outside History Patient');
-    return data.externalMedicalRecords.find((record: { patientId: string }) => record.patientId === patient?.id);
-  });
-  expect(updatedOutsideRecord).toMatchObject({
-    recordDate: '2023-02-13',
-    recordType: 'Consultation',
-    doctorName: 'Dr. E2E Updated',
-    facilityName: 'E2E Updated Hospital',
-    diagnosis: 'Updated outside diagnosis',
-    treatment: 'Updated outside treatment',
-    medications: 'Medicine Y, twice daily',
-    investigations: 'Updated CBC and imaging',
-    notes: 'Updated outside provider history',
-    fileName: 'outside-report-updated.txt',
-  });
-
-  await page.getByRole('button', { name: 'Edit all details' }).click();
-  await expect(page.locator('#externalRecordCurrentFile')).toContainText('outside-report-updated.txt');
-  await page.locator('#externalRecordRemoveFileLabel input').check();
-  await page.getByRole('button', { name: 'Update outside record' }).click();
-  await expect(page.locator('#toast')).toHaveText('Outside-provider record updated.');
-  await expect(page.locator('#patientProfileContent')).toContainText('Updated outside diagnosis');
-  await expect(page.locator('#patientProfileContent')).toContainText('No attachment');
-
-  await page.getByRole('tab', { name: /Visit history/ }).click();
-  await expect(page.locator('#patientProfileContent')).toContainText('No visits recorded');
-  await page.getByRole('button', { name: 'Review clinical timeline' }).click();
-  await expect(page.locator('#patientRecordsModal')).toBeVisible();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('No visit records');
-  await expect(page.locator('#patientRecordsModal')).not.toContainText('Updated outside diagnosis');
-});
-
-test('doctor workspace is available while patient history remains read-only', async ({ page }) => {
-  const visitDate = await page.evaluate(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  });
-  await page.evaluate((date) => {
-    const key = 'csk-clinic-management-v1';
-    const data = JSON.parse(localStorage.getItem(key) || '{}');
-    data.demoDataVersion = 1;
-    data.patients = [{
-      id: 'patient-demo-1',
-      code: 'CSK-2048',
-      name: 'Aisha Nair',
-      phone: '98765 43210',
-      email: 'aisha@example.com',
-      dob: '1992-06-18',
-      gender: 'Female',
-      bloodGroup: 'O+',
-      status: 'Active',
-      createdAt: `${date}T10:00:00.000Z`,
-    }];
-    data.patientRecords = [...(data.patientRecords || []),
-      {
-        id: 'archived-visit-e2e',
-        patientId: 'patient-demo-1',
-        encounterType: 'OPD',
-        status: 'OPEN',
-        visitDate: date,
-        doctorName: 'Dr. Archive E2E',
-        diagnosis: 'Archived diagnosis',
-        symptoms: 'Archived symptom history',
-        prescriptionItems: [],
-        reports: [],
-      },
-      {
-        id: 'other-visit-e2e',
-        patientId: 'patient-demo-1',
-        encounterType: 'OPD',
-        status: 'OPEN',
-        visitDate: date,
-        doctorName: 'Dr. Archive E2E',
-        diagnosis: 'Unrelated diagnosis',
-        prescriptionItems: [],
-        reports: [],
-      },
-    ];
-    data.queueTokens = [...(data.queueTokens || []), {
-      id: 'archived-token-e2e',
-      patientId: 'patient-demo-1',
-      date,
-      tokenNumber: 12,
-      doctor: 'Dr. Archive E2E',
-      nurseIntake: {
-        chiefComplaint: 'Archived intake complaint',
-        symptoms: 'Archived intake symptoms',
-        status: 'SUBMITTED',
-        enteredBy: 'Nurse E2E',
-      },
-    }];
-    localStorage.setItem(key, JSON.stringify(data));
-  }, visitDate);
-  await page.reload();
-
-  await expect(page.getByRole('link', { name: 'Doctor workspace' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Nursing workspace' })).toHaveCount(0);
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'Aisha Nair' })
-    .getByRole('button', { name: 'Visits' }).click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Archived diagnosis');
-  await expect(page.locator('#patientIntakeHistory')).toContainText('Archived intake complaint');
-  await expect(page.locator('#patientIntakeHistory')).toContainText('Nurse E2E');
-  await expect(page.locator('#patientRecordsModal #patientEncounterForm')).toHaveCount(0);
-  await expect(page.locator('#patientRecordsModal')).not.toContainText('Save doctor visit');
-
-  await page.locator('#patientHistorySearch').fill('Archived diagnosis');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Archived diagnosis');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Archived symptom history');
-  await expect(page.locator('#patientRecordsHistory')).not.toContainText('Unrelated diagnosis');
+  expect(await page.evaluate(() => localStorage.getItem('cskClinicPrescriptionPrintCalibration'))).toContain('"rxYmm":111');
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download CSV' }).click();
+  await page.locator('[data-prescription-download="00000000-0000-4000-8000-000000000106"]').click();
   const download = await downloadPromise;
-  const csvPath = await download.path();
-  if (!csvPath) throw new Error('Patient history CSV was not written to a temporary file.');
-  const csv = await readFile(csvPath, 'utf8');
-  expect(csv).toContain('Archived diagnosis');
-  expect(csv).not.toContain('Unrelated diagnosis');
-  await page.locator('#clearPatientHistoryFilters').click();
-});
+  expect(download.suggestedFilename()).toMatch(/Guna S-Prescription-.*\.pdf$/i);
+  const pdfPath = await download.path();
+  const pdfBytes = await (await import('node:fs/promises')).readFile(pdfPath);
+  expect(pdfBytes.byteLength).toBeGreaterThan(10000);
+  const mediaBox = pdfBytes.toString('latin1').match(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/);
+  expect(mediaBox).not.toBeNull();
+  if (!mediaBox) throw new Error('Prescription PDF is missing its page dimensions.');
+  expect(Number(mediaBox[1])).toBeCloseTo((215 * 72) / 25.4, 1);
+  expect(Number(mediaBox[2])).toBeCloseTo((275 * 72) / 25.4, 1);
+  await expect(page.locator('#toast')).toContainText('Prescription PDF downloaded.');
 
-test.skip('nurse intake workflow has been removed', async ({ page }) => {
-  await page.getByRole('link', { name: 'Token queue' }).click();
-  await page.getByRole('button', { name: '＋ Add to queue' }).click();
-  await page.locator('#queueForm [name="patientId"]').selectOption('patient-demo-1');
-  await page.locator('#queueForm [name="doctor"]').fill('Dr. Meera Nair');
-  await page.locator('#queueForm [name="reason"]').fill('Fever and headache');
-  await page.getByRole('button', { name: 'Issue queue token' }).click();
-
-  const row = page.locator('#queueTable tr', { hasText: 'Aisha Nair' });
-  await row.getByRole('button', { name: 'Record intake' }).click();
-  await expect(page.locator('#nurseIntakePatientContext')).toContainText('Hypertension follow-up');
-  await page.locator('#nurseIntakeForm [name="chiefComplaint"]').fill('Fever and headache since morning');
-  await page.locator('#nurseIntakeForm [name="onset"]').fill('Started today');
-  await page.locator('#nurseIntakeForm [name="allergyStatus"]').selectOption('CONFIRMED_NONE');
-  await page.locator('#nurseIntakeForm [name="medicationsReviewed"]').selectOption('true');
-  await page.locator('#nurseIntakeForm [name="bloodPressure"]').fill('118/76');
-  await page.locator('#nurseIntakeForm [name="pulseBpm"]').fill('84');
-  await page.locator('#nurseIntakeForm [name="weightKg"]').fill('70');
-  await page.locator('#nurseIntakeForm [name="heightCm"]').fill('175');
-  await expect(page.locator('#nurseIntakeForm [name="bmi"]')).toHaveValue('22.86');
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(row).toContainText('Intake in progress');
-
-  await row.getByRole('button', { name: 'Resume intake' }).click();
-  await expect(page.locator('#nurseIntakeForm [name="chiefComplaint"]')).toHaveValue('Fever and headache since morning');
-  await page.getByRole('button', { name: 'Send to doctor' }).click();
-  await expect(page.locator('#toast')).toHaveText('Nurse intake sent to the doctor worklist.');
-  await expect(row).toContainText('Ready for doctor');
-
-  await row.getByRole('button', { name: 'Call' }).click();
-  await row.getByRole('button', { name: 'Start' }).click();
-  await expect(row).toContainText('In consultation');
-  await expect(row).toContainText('Reviewed by doctor');
-});
-
-test.skip('legacy nursing handoff flow is pending migration', async ({ page }) => {
-  test.setTimeout(60_000);
-  await page.getByRole('button', { name: '＋ Register patient' }).click();
-  await page.locator('#patientForm [name="name"]').fill('E2E Nursing Handoff Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000077');
-  await page.locator('#patientForm [name="dob"]').fill('1990-04-12');
-  await page.locator('#patientForm [name="gender"]').selectOption('Female');
-  await page.getByRole('button', { name: /Continue to contact details/ }).click();
-  await page.locator('#patientForm [name="address"]').fill('E2E Clinic Address');
-  await page.getByRole('button', { name: /Continue to health background/ }).click();
-  await page.locator('#patientForm [name="notes"]').fill('E2E penicillin allergy');
-  await page.locator('#patientForm [name="medicalHistory"]').fill('E2E asthma history');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  const patientId = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return records.patients.find((patient: { name: string }) => patient.name === 'E2E Nursing Handoff Patient')?.id;
+  const previewPromise = page.waitForEvent('popup');
+  await page.locator('[data-prescription-print="00000000-0000-4000-8000-000000000106"]').click();
+  const preview = await previewPromise;
+  await expect(preview.locator('#prescriptionPreview')).toHaveClass(/preview-data-only/);
+  await expect(preview.locator('.print-sheet')).toHaveCount(1);
+  await expect(preview.locator('.print-paper-note').first()).toContainText('215 x 275 mm');
+  await expect(preview.locator('.template-image')).toBeHidden();
+  await expect(preview.locator('.medicine-table thead')).toContainText('M-A-N');
+  await expect(preview.locator('.medicine-table thead')).toContainText('No.');
+  await expect(preview.locator('.injection-table')).toHaveCount(0);
+  await expect(preview.locator('.medicine-table tbody tr')).toContainText('Paracetamol');
+  for (const [fieldId, expectedValue] of Object.entries({
+    vitalSystolic: '120',
+    vitalDiastolic: '80',
+    vitalPulse: '72',
+    vitalTemperature: '37',
+    vitalSpo2: '98',
+    vitalCbg: '105',
+    vitalHeight: '165',
+    vitalWeight: '62',
+    vitalBmi: '22.8',
+  })) {
+    await expect(preview.locator(`[data-layout-field="${fieldId}"]`)).toHaveText(expectedValue);
+  }
+  await expect(preview.locator('[data-layout-field="vitalTemperature"]')).not.toContainText('98.6');
+  const patientNameField = preview.locator('[data-layout-field="patientName"]');
+  await expect(patientNameField).toHaveCount(1);
+  expect(await patientNameField.evaluate((element) => (element as HTMLElement).style.left)).toBe('25mm');
+  await expect(preview.locator('[data-layout-field="visitDateDay"]')).toHaveText(/^\d{1,2}$/);
+  await expect(preview.locator('.medicine-table thead th').first()).toHaveCSS('white-space', 'nowrap');
+  await expect(preview.locator('.print-paper-note').first()).toContainText('100% / Actual size');
+  expect(await preview.locator('style').first().textContent()).toContain('@page{size:215mm 275mm;margin:0}');
+  await expect(preview.locator('.prescription-page')).toHaveClass(/print-sheet/);
+  await preview.emulateMedia({ media: 'print' });
+  const printPageDimensions = await preview.locator('.print-sheet').evaluate((element) => {
+    const styles = getComputedStyle(element);
+    const bounds = element.getBoundingClientRect();
+    return {
+      width: bounds.width,
+      height: bounds.height,
+      margin: styles.margin,
+      transform: styles.transform,
+      templateDisplay: getComputedStyle(element.querySelector('.template-image')!).display,
+      controlsDisplay: getComputedStyle(document.querySelector('.print-controls')!).display,
+    };
   });
-  expect(patientId).toBeTruthy();
+  expect(printPageDimensions.width).toBeCloseTo((215 * 96) / 25.4, 1);
+  expect(printPageDimensions.height).toBeCloseTo((275 * 96) / 25.4, 1);
+  expect(printPageDimensions.margin).toBe('0px');
+  expect(printPageDimensions.transform).toBe('none');
+  expect(printPageDimensions.templateDisplay).toBe('none');
+  expect(printPageDimensions.controlsDisplay).toBe('none');
+  await preview.emulateMedia({ media: 'screen' });
+  await preview.locator('.print-calibration > summary').click();
+  const patientNameCalibration = preview.locator('tr[data-field-calibration="patientName"]');
+  const patientNamePosition = patientNameCalibration.locator('[data-field-position]');
+  await expect(patientNamePosition).toHaveText(/X 25\.0 \/ Y 78\.0 mm/);
+  await expect(preview.locator('[data-field-position="visitDateDay"]')).toHaveText('X 24.0 / Y 63.5 mm');
+  await expect(preview.locator('[data-field-position="followUpDateDay"]')).toHaveText('X 155.0 / Y 65.5 mm');
+  await expect(preview.locator('[data-field-position="patientAge"]')).toHaveText('X 30.0 / Y 90.5 mm');
+  await expect(preview.locator('[data-field-position="patientGender"]')).toHaveText('X 52.0 / Y 90.5 mm');
+  await expect(preview.locator('[data-layout-key="rxYmm"]')).toHaveValue('101');
+  const migratedCalibration = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('cskClinicPrescriptionPrintCalibration') || '{}')
+  );
+  expect(migratedCalibration.calibrationVersion).toBe(4);
+  expect(migratedCalibration.rxYmm).toBe(101);
+  expect(migratedCalibration.fields.visitDateDay.adjustYmm).toBe(-13.5);
+  expect(migratedCalibration.fields.patientName.adjustYmm).toBe(-13);
+  expect(migratedCalibration.fields.vitalSystolic.adjustYmm).toBe(-11.5);
+  expect(migratedCalibration.fields.knownCase1.adjustYmm).toBe(-5);
+  expect(migratedCalibration.diagnosisYmm).toBe(83.5);
+  await expect(preview.locator('[data-layout-key="medicineColumns"]')).toHaveValue('8,34,13,20,10,15');
+  await expect(preview.locator('[data-layout-key="injectionColumns"]')).toHaveValue('8,32,16,13,21,10');
+  const versionTwoCalibration = {
+    ...migratedCalibration,
+    calibrationVersion: 2,
+    diagnosisYmm: 85.5,
+    medicineColumns: [7.56, 34.45, 11.76, 21.01, 10.08, 15.14],
+    injectionColumns: [7.56, 32.77, 14.29, 10.92, 24.37, 10.09],
+    fields: { ...migratedCalibration.fields },
+  };
+  for (const fieldId of [
+    'visitDateDay', 'visitDateMonth', 'visitDateYear',
+    'followUpDateDay', 'followUpDateMonth', 'followUpDateYear',
+    'patientName', 'patientAge', 'patientGender',
+    'vitalSystolic', 'vitalDiastolic', 'vitalPulse', 'vitalTemperature', 'vitalSpo2', 'vitalCbg',
+    'vitalHeight', 'vitalWeight', 'vitalBmi', 'knownCase1', 'knownCase2', 'knownCase3',
+    'investigation1', 'investigation2', 'referralDetails',
+  ]) {
+    versionTwoCalibration.fields[fieldId] = {
+      ...versionTwoCalibration.fields[fieldId],
+      adjustYmm: 0,
+    };
+  }
+  const versionTwoPreviewPromise = page.waitForEvent('popup');
+  await page.evaluate((calibration) => {
+    localStorage.setItem('cskClinicPrescriptionPrintCalibration', JSON.stringify(calibration));
+  }, versionTwoCalibration);
+  await page.locator('[data-prescription-print="00000000-0000-4000-8000-000000000106"]').click();
+  const versionTwoPreview = await versionTwoPreviewPromise;
+  await versionTwoPreview.locator('.print-calibration > summary').click();
+  await expect(versionTwoPreview.locator('[data-field-position="patientName"]')).toHaveText('X 25.0 / Y 89.0 mm');
+  await expect(versionTwoPreview.locator('[data-field-position="vitalSystolic"]')).toHaveText('X 36.0 / Y 108.5 mm');
+  await expect(versionTwoPreview.locator('[data-field-position="knownCase1"]')).toHaveText('X 9.0 / Y 191.0 mm');
+  await expect(versionTwoPreview.locator('[data-layout-key="medicineColumns"]')).toHaveValue('8,34,13,20,10,15');
+  expect(await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('cskClinicPrescriptionPrintCalibration') || '{}').calibrationVersion
+  )).toBe(4);
+  await versionTwoPreview.close();
+  await preview.locator('.print-field-calibration > summary').click();
+  await patientNameCalibration.getByRole('button', { name: 'Move Up Patient Name' }).click();
+  await expect(patientNamePosition).toHaveText(/X 25\.0 \/ Y 77\.[7-8] mm/);
+  await patientNameCalibration.getByRole('button', { name: 'Move Down Patient Name' }).click();
+  await expect(patientNamePosition).toHaveText(/X 25\.0 \/ Y 77\.[89] mm|X 25\.0 \/ Y 78\.0 mm/);
+  await patientNameCalibration.getByRole('button', { name: 'Reset Field Position Patient Name' }).click();
+  await expect(patientNamePosition).toHaveText(/X 25\.0 \/ Y 78\.0 mm|X 25\.0 \/ Y 77\.0 mm/);
+  await preview.getByRole('button', { name: 'Save Calibration' }).click();
+  await preview.getByRole('button', { name: 'Full Preview' }).click();
+  await expect(preview.locator('.template-image')).toBeVisible();
+  await preview.getByRole('button', { name: 'Data-Only Preview' }).click();
+  await expect(preview.locator('.template-image')).toBeHidden();
+  await preview.evaluate(() => { window.print = () => {}; });
+  await preview.getByRole('button', { name: 'Test Print' }).click();
+  await expect(preview.locator('[data-layout-field="patientName"]')).toHaveText('TEST PATIENT');
+  await expect(preview.locator('[data-layout-field="vitalSystolic"]')).toHaveText('120');
+  await expect(preview.locator('[data-layout-field="followUpDateDay"]')).toHaveText('23');
+  await expect(preview.locator('.diagnosis-field')).toHaveText('Test diagnosis - ALIGNMENT ONLY');
+  await expect(preview.locator('.medicine-table tbody')).toContainText('SAMPLE MEDICINE / SAMPLE STRENGTH');
+  await expect(preview.locator('.medicine-table thead')).toContainText('No.');
+  await expect(preview.locator('.injection-table tbody')).toContainText('SAMPLE INJECTION / SAMPLE STRENGTH');
+  await expect(preview.locator('.injection-table thead')).toContainText('Freq.');
+  await expect(preview.locator('.injection-table thead')).not.toContainText('Frequency');
+  await expect(preview.locator('.rx-plain-entry').first()).toContainText('Test additional advice');
+  for (const [fieldId, expectedValue] of Object.entries({
+    visitDateDay: '16',
+    visitDateMonth: '12',
+    visitDateYear: '2026',
+    followUpDateDay: '23',
+    followUpDateMonth: '12',
+    followUpDateYear: '2026',
+    patientAge: '52',
+    patientGender: 'Female',
+    vitalSystolic: '120',
+    vitalDiastolic: '80',
+    vitalPulse: '72',
+    vitalTemperature: '37.0',
+    vitalSpo2: '98',
+    vitalCbg: '105',
+    vitalHeight: '165',
+    vitalWeight: '62',
+    vitalBmi: '22.8',
+    knownCase1: 'Test known case',
+    knownCase2: 'Test history line 2',
+    knownCase3: 'Test history line 3',
+    investigation1: 'Test investigation 1',
+    investigation2: 'Test investigation 2',
+    referralDetails: 'Test referral details',
+  })) {
+    await expect(preview.locator(`[data-layout-field="${fieldId}"]`)).toHaveText(expectedValue);
+  }
+  await expect(preview.locator('.template-image')).toHaveCount(1);
+  await expect(preview.locator('#prescriptionPreview')).not.toContainText('Guna S');
 
-  await page.getByRole('link', { name: 'Nursing workspace' }).click();
-  const arrival = page.locator('#nursingNewPatientsTable tr', { hasText: 'E2E Nursing Handoff Patient' });
-  await expect(arrival).toContainText('Registered · unassigned');
-  await arrival.getByRole('button', { name: 'View full record' }).click();
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E asthma history');
-  await expect(page.locator('#patientProfileContent')).toContainText('E2E penicillin allergy');
-  await page.getByRole('tab', { name: /Outside records/ }).click();
-  await page.getByRole('button', { name: '＋ Add outside record' }).click();
-  await page.locator('#externalMedicalRecordForm [name="recordDate"]').fill('2022-10-10');
-  await page.locator('#externalMedicalRecordForm [name="recordType"]').selectOption({ label: 'Consultation' });
-  await page.locator('#externalMedicalRecordForm [name="doctorName"]').fill('Dr. Previous E2E');
-  await page.locator('#externalMedicalRecordForm [name="diagnosis"]').fill('Previous provider respiratory history');
-  await page.getByRole('button', { name: 'Save outside record' }).click();
-  await expect(page.locator('#patientProfileContent')).toContainText('Previous provider respiratory history');
-  await page.locator('#patientProfileModal [data-close-modal]').first().click();
+  await page.locator(`[data-doctor-call-token="${queueEntry.id}"]`).click();
+  await page.locator(`[data-start-queue-consultation="${queueEntry.id}"]`).click();
+  const consultationModal = page.locator('#consultationPrescriptionModal');
+  await expect(consultationModal).toBeVisible();
+  await page.locator('#consultationPrescriptionModal .consultation-form-footer [data-cancel-consultation]').click();
+  await expect(consultationModal).toBeHidden();
+  await page.locator('#refreshDoctorQueue').click();
+  await expect(page.locator(`[data-doctor-continue-consultation="${queueEntry.id}"]`)).toBeVisible();
+  await expect(page.locator(`[data-doctor-open-consultation="${queueEntry.id}"]`)).toHaveCount(0);
+  await page.locator(`[data-doctor-continue-consultation="${queueEntry.id}"]`).click();
+  await expect(consultationModal).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'CSKClinicMedicineRateImport', {
+      configurable: true,
+      value: [
+        { name: 'E2E rate-list tablet', productSize: '250 mg', mrp: 5.25 },
+        { name: 'E2E global injection', productSize: '10 mg/mL', mrp: 8.5 },
+      ],
+    });
+  });
+  await consultationModal.locator('.consultation-workspace-tabs [data-consultation-tab="prescription"]').click();
+  const tabletCatalog = consultationModal.locator('details.rx-catalog-search').nth(0);
+  await tabletCatalog.locator('summary').click();
+  await tabletCatalog.locator('[data-rx-search="tablets"]').fill('E2E rate-list');
+  await expect(tabletCatalog.locator('[data-rx-add-catalog]')).toContainText('E2E rate-list tablet');
+  await tabletCatalog.locator('[data-rx-add-catalog]').click();
+  await expect(consultationModal.locator('[data-rx-rows="tablets"] .rx-medication-row')).toHaveCount(1);
+  await expect(consultationModal.locator('[data-rx-rows="tablets"] [name="name"]')).toHaveValue('E2E rate-list tablet');
 
-  await arrival.getByRole('button', { name: 'Assign doctor' }).click();
-  await expect(page.locator('#queueForm [name="patientId"]')).toHaveValue(patientId);
-  await page.locator('#queueForm [name="doctor"]').fill('Dr. E2E Nurse Handoff');
-  await page.locator('#queueForm [name="reason"]').fill('E2E cough and wheeze');
-  await page.getByRole('button', { name: 'Issue queue token' }).click();
+  const injectionCatalog = consultationModal.locator('details.rx-catalog-search').nth(1);
+  await injectionCatalog.locator('summary').click();
+  await injectionCatalog.locator('[data-rx-search="injections"]').fill('E2E global injection');
+  await expect(injectionCatalog.locator('[data-rx-add-catalog]')).toContainText('E2E global injection');
+  await injectionCatalog.locator('[data-rx-add-catalog]').click();
+  await expect(consultationModal.locator('[data-rx-rows="injections"] .rx-medication-row')).toHaveCount(1);
+  await expect(consultationModal.locator('[data-rx-rows="injections"] [name="name"]')).toHaveValue('E2E global injection');
 
-  const nursingVisit = page.locator('#nursingQueueTable tr', { hasText: 'E2E Nursing Handoff Patient' });
-  await expect(nursingVisit).toContainText('Dr. E2E Nurse Handoff');
-  await nursingVisit.getByRole('button', { name: 'Record intake' }).click();
-  await page.locator('#nurseIntakeForm [name="chiefComplaint"]').fill('Cough and wheeze since yesterday');
-  await page.locator('#nurseIntakeForm [name="symptoms"]').fill('Shortness of breath after walking');
-  await page.locator('#nurseIntakeForm [name="allergyStatus"]').selectOption('HAS_ALLERGIES');
-  await page.locator('#nurseIntakeForm [name="allergyDetails"]').fill('Penicillin');
-  await page.locator('#nurseIntakeForm [name="bloodPressure"]').fill('118/76');
-  await page.locator('#nurseIntakeForm [name="pulseBpm"]').fill('82');
-  await page.getByRole('button', { name: 'Send to doctor' }).click();
-  await expect(nursingVisit).toContainText('Submitted');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#consultationPrescriptionModal .consultation-form-footer [data-cancel-consultation]').click();
+  await expect(consultationModal).toBeHidden();
+  await page.locator(`[data-doctor-complete-token="${queueEntry.id}"]`).click();
+  await expect(consultationModal).toBeVisible();
+  await expect(page.locator('#consultationDraftBanner')).toBeVisible();
+  await expect(page.locator('#toast')).toContainText('Restore and save it');
+  expect(completedQueueUpdates).toBe(0);
+  await page.locator('#consultationDraftBanner .clinical-draft-restore').click();
+  await consultationModal.locator('.consultation-workspace-tabs [data-consultation-tab="prescription"]').click();
+  const tabletRows = consultationModal.locator('[data-rx-rows="tablets"] .rx-medication-row');
+  await expect(tabletRows).toHaveCount(1);
+  const originalTablet = tabletRows.nth(0);
+  await expect(originalTablet.locator('[data-rx-serial]')).toHaveText('1');
+  await originalTablet.locator('[data-rx-edit-row]').click();
+  await expect(originalTablet.locator('[name="dosage"]')).toBeDisabled();
+  await originalTablet.locator('[data-rx-edit-row]').click();
+  await expect(originalTablet.locator('[name="dosage"]')).toBeEnabled();
+  await originalTablet.locator('[name="name"]').fill('Original tablet');
+  await originalTablet.locator('[data-rx-duplicate-row]').click();
+  await expect(tabletRows).toHaveCount(2);
+  await tabletRows.nth(1).locator('[name="name"]').fill('Duplicate tablet');
+  await expect(tabletRows.nth(1).locator('[data-rx-serial]')).toHaveText('2');
+  await tabletRows.nth(0).locator('[data-rx-move-down]').click();
+  await expect(tabletRows.nth(0).locator('[name="name"]')).toHaveValue('Duplicate tablet');
+  await expect(tabletRows.nth(1).locator('[name="name"]')).toHaveValue('Original tablet');
+  await tabletRows.nth(0).locator('[data-rx-remove-row]').click();
+  await expect(tabletRows).toHaveCount(1);
+  await expect(consultationModal.locator('[data-rx-rows="injections"] [name="name"]')).toHaveValue('E2E global injection');
+});
 
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  const doctorVisit = page.locator('#doctorQueueTable tr', { hasText: 'E2E Nursing Handoff Patient' });
-  await expect(doctorVisit).toContainText('Cough and wheeze since yesterday');
-  await doctorVisit.getByRole('button', { name: 'Open consultation' }).click();
-  await expect(page.locator('#patientRecordsModal')).toBeVisible();
-  await expect(page.locator('#patientClinicalIdentity')).toContainText('E2E Nursing Handoff Patient');
-  await expect(page.locator('#patientClinicalIdentity')).toContainText('T001');
-  await expect(page.locator('#patientClinicalIdentity')).toContainText('In consultation');
-  await expect(page.locator('#patientEncounterForm .form-actions')).toHaveCSS('position', 'sticky');
-  await expect(page.locator('#patientRecordsModal')).not.toContainText('Previous provider respiratory history');
-  await expect(page.locator('#nurseHandoffDetails')).toContainText('Cough and wheeze since yesterday');
-  await expect(page.locator('#nurseHandoffDetails')).toContainText('Shortness of breath after walking');
-  await expect(page.locator('#nurseHandoffDetails')).toContainText('118/76');
-  await expect(page.locator('#nurseHandoffStatus')).toContainText('Reviewed');
-  await expect(page.locator('#patientEncounterForm [name="doctorName"]')).toHaveValue('Dr. E2E Nurse Handoff');
-  await expect(page.locator('#patientEncounterForm [name="symptoms"]')).toHaveCount(0);
-  await expect(page.locator('#patientEncounterForm [name="bloodPressure"]')).toHaveCount(0);
-  await expect(page.locator('#patientEncounterForm [name="pulseBpm"]')).toHaveCount(0);
-  await page.locator('#patientEncounterForm [name="diagnosis"]').fill('E2E consultation diagnosis');
-  await page.locator('#patientEncounterForm [name="consultationNotes"]').fill('E2E consultation and treatment plan');
-  await page.locator('#patientEncounterForm [name="followUpInstructions"]').fill('Return if breathing worsens');
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('E2E consultation diagnosis');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Cough and wheeze since yesterday');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('118/76');
-  await expect(doctorVisit).toContainText('completed');
-  await expect(page.locator('#doctorCompletedCount')).toHaveText('1');
+test('walk-in check-in requires an active doctor and submits the selected doctor UUID', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  api.patients.push({
+    id: '00000000-0000-4000-8000-000000000003',
+    patientCode: 'E2E-CHECK-0001',
+    fullName: 'Check-in Test Patient',
+    mobile: '9876543210',
+    gender: 'FEMALE',
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString(),
+  });
+  api.doctors = [];
+
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await page.locator('a[data-section="appointments"]').click();
+  await page.locator('#openWalkInCheckIn').click();
+
+  await expect(page.locator('#toast')).toContainText('No active doctors are available');
+  await expect(page.locator('#checkInModal')).toBeHidden();
+
+  const doctorId = '00000000-0000-4000-8000-000000000005';
+  api.doctors = [{ id: doctorId, email: 'doctor@example.test' }];
+  await page.locator('#openWalkInCheckIn').click();
+  await expect(page.locator('#checkInModal')).toBeVisible();
+  await page.locator('#checkInPatient').selectOption('00000000-0000-4000-8000-000000000003');
+  await page.locator('#checkInDoctor').selectOption(doctorId);
+  await page.locator('#checkInForm button[type="submit"]').click();
+
+  await expect.poll(() => api.checkInPayload?.doctorId).toBe(doctorId);
+  expect(api.checkInPayload?.patientId).toBe('00000000-0000-4000-8000-000000000003');
+});
+
+test('patient dashboard keeps its controls visible without page overflow on mobile', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  api.patients.push({
+    id: '00000000-0000-4000-8000-000000000003',
+    patientCode: 'E2E-DASH-0001',
+    fullName: 'Dashboard Test Patient',
+    mobile: '9876543210',
+    gender: 'FEMALE',
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString(),
+  });
+
+  await page.goto('/index.html?workspace=admin#patients');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await page.locator('a[data-section="patients"]').click();
+  await expect(page.locator('#patientsTable')).toContainText('Dashboard Test Patient');
+  await expect(page.locator('#patientPageTotal')).toHaveText('1');
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const historyColumns = await page.locator('#patientRecordsModal .patient-clinical-workspace')
-    .evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length);
-  expect(historyColumns).toBe(1);
-  const modalHasHorizontalOverflow = await page.locator('#patientRecordsModal .modal-wide')
-    .evaluate((element) => element.scrollWidth > element.clientWidth);
-  expect(modalHasHorizontalOverflow).toBe(false);
+  await expect(page.locator('.patient-module-nav > button')).toHaveCount(2);
+  await expect(page.locator('#openPatientIntakeSubmissions')).toBeVisible();
+  await expect(page.locator('#sharePatientIntake')).toBeVisible();
+  await expect(page.locator('#openPatientDrafts')).toBeVisible();
+  await expect(page.locator('#blankRegistrationForm')).toBeVisible();
+  await expect(page.locator('#blankConsentForm')).toBeVisible();
+  await expect(page.locator('#patientSearch')).toBeVisible();
+  await expect(page.locator('#patientGenderFilter')).toBeVisible();
+  await expect(page.locator('#patientNextPage')).toBeVisible();
 
-  await page.locator('#patientRecordsModal [data-close-modal]').first().click();
-  await page.getByRole('link', { name: 'Nursing workspace' }).click();
-  await expect(page.locator('#nursingQueueTable tr', { hasText: 'E2E Nursing Handoff Patient' })).toContainText('completed');
-});
-
-test('clinical consumable inventory tracks opening stock and stock history', async ({ page }) => {
-  await page.getByRole('link', { name: 'Clinical supplies' }).click();
-  await page.getByRole('button', { name: '＋ Add supply' }).click();
-  await page.locator('#consumableForm [name="name"]').fill('E2E Sterile Gauze');
-  await page.locator('#consumableForm [name="category"]').fill('E2E Dressing');
-  await page.locator('#consumableForm [name="brand"]').fill('E2E Medical');
-  await page.locator('#consumableForm [name="batch"]').fill('GAUZE-E2E-01');
-  await page.locator('#consumableForm [name="quantity"]').fill('20');
-  await page.locator('#consumableForm [name="reorder"]').fill('4');
-  await page.locator('#consumableForm [name="cost"]').fill('2');
-  await page.getByRole('button', { name: 'Save supply' }).click();
-
-  const row = page.locator('#consumablesTable tr', { hasText: 'E2E Sterile Gauze' });
-  await expect(row).toContainText('E2E Dressing');
-  await expect(row).toContainText('20');
-  page.once('dialog', (dialog) => dialog.accept('6'));
-  await row.getByRole('button', { name: '＋ Stock' }).click();
-  await expect(row).toContainText('26');
-  await row.getByRole('button', { name: 'Use' }).click();
-  await page.locator('#consumableUseForm [name="patientId"]').selectOption('patient-demo-1');
-  await page.locator('#consumableUseForm [name="quantity"]').fill('2');
-  await page.locator('#consumableUseForm').getByRole('button', { name: 'Record usage' }).click();
-  await expect(row).toContainText('24');
-  await row.getByRole('button', { name: 'History' }).click();
-  await expect(page.locator('#inventoryHistoryModal')).toContainText('Opening stock');
-  await expect(page.locator('#inventoryHistoryModal')).toContainText('Stock received from dashboard');
-  await expect(page.locator('#inventoryHistoryModal')).toContainText('Used for patient care');
-  await expect(page.locator('#inventoryHistoryTable')).toContainText('+6');
-  await expect(page.locator('#inventoryHistoryTable')).toContainText('-2');
-});
-
-test('appointments and walk-ins share one check-in queue and visit', async ({ page }) => {
-  await expect(page.getByRole('link', { name: 'Token queue' })).toHaveCount(0);
-  await expect(page.locator('#queue')).toHaveCount(0);
-  await expect(page.locator('#queueModal')).toHaveCount(0);
-  await page.goto('/#appointments');
-  await expect(page.getByRole('heading', { name: 'Appointments' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Today’s patient queue' })).toBeVisible();
-  await expect(page.locator('#openWalkInCheckIn')).toBeVisible();
-  await page.getByRole('button', { name: '＋ New appointment' }).click();
-  await page.locator('#appointmentForm [name="patientId"]').selectOption('patient-demo-4');
-  await page.locator('#appointmentForm [name="doctor"]').fill('Dr. Demo Clinician');
-  await page.locator('#appointmentForm [name="department"]').fill('General medicine');
-  const today = await page.evaluate(() => {
-    const date = new Date();
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  });
-  await page.locator('#appointmentForm [name="date"]').fill(today);
-  await page.locator('#appointmentForm [name="time"]').fill('18:30');
-  await page.locator('#appointmentForm [name="reason"]').fill('Demo appointment without queue');
-  await page.getByRole('button', { name: 'Save appointment' }).click();
-  const appointmentRow = page.locator('#appointmentsTable tr', { hasText: 'Demo appointment without queue' });
-  await expect(appointmentRow).toContainText('Scheduled');
-  const appointmentId = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return records.appointments.find((appointment: { reason: string }) =>
-      appointment.reason === 'Demo appointment without queue')?.id;
-  });
-  expect(appointmentId).toBeTruthy();
-
-  await appointmentRow.getByRole('button', { name: 'Check in' }).click();
-  await expect(page.locator('#checkInModal')).toBeVisible();
-  await expect(page.locator('#checkInForm [name="appointmentId"]')).toHaveValue(appointmentId);
-  await expect(page.locator('#checkInPatient')).toHaveValue('patient-demo-4');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  const workflow = await page.evaluate((id) => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    const queueEntries = (records.queueTokens || []).filter(
-      (entry: { appointmentId: string }) => entry.appointmentId === id,
-    );
+  const layout = await page.evaluate(() => {
+    const tableScroller = document.querySelector<HTMLElement>('.patient-directory-scroll');
+    const table = document.querySelector<HTMLElement>('.patient-directory-scroll table');
+    const cards = [...document.querySelectorAll<HTMLElement>('.patient-dashboard-stats .stat-card')];
     return {
-      queueCount: queueEntries.length,
-      visitCount: (records.patientRecords || []).filter((visit: { queueTokenId: string }) =>
-        queueEntries.some((entry: { id: string }) => entry.id === visit.queueTokenId)).length,
-      appointmentStatus: records.appointments.find((appointment: { id: string }) =>
-        appointment.id === id)?.status,
-    };
-  }, appointmentId);
-  expect(workflow).toEqual({ queueCount: 1, visitCount: 1, appointmentStatus: 'Checked in' });
-  await expect(page.locator('#patientQueueTable tr')).toContainText('Waiting');
-});
-
-test('unpaid invoices can be voided with a reason and stop contributing to balances', async ({ page }) => {
-  await page.goto('/#billing');
-  const invoiceRow = page.locator('#invoicesTable tr', { hasText: 'CSK-DEMO-0003' });
-  await expect(invoiceRow).toContainText('Unpaid');
-  await expect(page.locator('#billingOutstanding')).toHaveText('₹1,250.00');
-  await invoiceRow.getByRole('button', { name: 'Void' }).click();
-  await expect(page.locator('#invoiceVoidModal')).toBeVisible();
-  await page.locator('#invoiceVoidForm [name="reason"]').fill('Duplicate demo invoice');
-  await page.getByRole('button', { name: 'Void invoice' }).click();
-  await expect(invoiceRow).toContainText('Voided');
-  await expect(invoiceRow).toContainText('Reason: Duplicate demo invoice');
-  await expect(invoiceRow.getByRole('button', { name: 'Receive payment' })).toHaveCount(0);
-  await expect(invoiceRow.getByRole('button', { name: 'Receipt' })).toHaveCount(0);
-  await expect(page.locator('#billingOutstanding')).toHaveText('₹600.00');
-});
-
-test.skip('clinical encounter entry workflow has been removed', async ({ page }) => {
-  test.setTimeout(120_000);
-  const { today, futureDate, admissionDateTime } = await page.evaluate(() => {
-    const formatDate = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    return {
-      today: formatDate(new Date()),
-      futureDate: formatDate(tomorrow),
-      admissionDateTime: `${formatDate(yesterday)}T09:00`,
+      documentWidth: document.documentElement.scrollWidth,
+      viewportWidth: document.documentElement.clientWidth,
+      tableWidth: table?.scrollWidth || 0,
+      tableViewportWidth: tableScroller?.clientWidth || 0,
+      statCardTops: cards.map((card) => Math.round(card.getBoundingClientRect().top)),
     };
   });
 
-  await page.getByRole('button', { name: '＋ Register patient' }).click();
-  await page.locator('#patientForm [name="firstName"]').fill('E2E Complete Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000012');
-  await page.locator('#patientForm [name="dob"]').fill('1988-03-20');
-  await page.locator('#patientForm [name="gender"]').selectOption('Female');
-  await page.locator('#patientForm [name="email"]').fill('complete.patient@example.test');
-  await page.locator('#patientForm [name="bloodGroup"]').selectOption('O+');
-  await page.locator('#patientForm [name="address"]').fill('12 Test Street, Thammampatti');
-  await page.locator('#patientForm [name="emergencyContactName"]').fill('E2E Emergency');
-  await page.locator('#patientForm [name="emergencyPhone"]').fill('9000000013');
-  await page.locator('#patientForm [name="notes"]').fill('Synthetic E2E allergy and history notes');
-  await page.locator('#patientForm [name="medicalHistory"]').fill('Synthetic E2E medical history');
-  await page.getByRole('button', { name: 'Save patient' }).click();
-  const patientId = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return records.patients.find((patient: { name: string }) => patient.name === 'E2E Complete Patient')?.id;
-  });
-  expect(patientId).toBeTruthy();
+  expect(layout.documentWidth).toBeLessThanOrEqual(layout.viewportWidth);
+  expect(layout.tableWidth).toBeGreaterThan(layout.tableViewportWidth);
+  expect(layout.statCardTops[1]).toBeGreaterThan(layout.statCardTops[0]);
+  expect(layout.statCardTops[2]).toBeGreaterThan(layout.statCardTops[1]);
 
-  await page.getByRole('link', { name: 'Pharmacy' }).click();
+  for (const width of [768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const documentWidth = await page.evaluate(() => ({
+      content: document.documentElement.scrollWidth,
+      viewport: document.documentElement.clientWidth,
+    }));
+    expect(documentWidth.content).toBeLessThanOrEqual(documentWidth.viewport);
+  }
+});
+
+test('Front Office login rejects Admin credentials without opening Admin workspace', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page);
+  const adminWorkspaceReloads: string[] = [];
+  page.on('request', (request) => {
+    if (!request.isNavigationRequest()) return;
+    const url = new URL(request.url());
+    if (url.searchParams.get('workspace') === 'admin') adminWorkspaceReloads.push(url.href);
+  });
+
+  await page.goto('/index.html?workspace=front-office#patients');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+
+  await expect(page.locator('#cskLoginGateError')).toContainText('Only dedicated Nurse or Receptionist accounts');
+  await expect(page.locator('#cskLoginGate')).toBeVisible();
+  await expect(page).toHaveURL(/workspace=front-office#patients$/);
+  expect(adminWorkspaceReloads).toHaveLength(0);
+});
+
+test('clinic requires a fresh login after refresh and in a new tab', async ({ page, context }) => {
+  await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm [name="password"]').press('Enter');
+
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(page.locator('.app')).toBeHidden();
+
+  const newTab = await context.newPage();
+  await newTab.goto('/index.html');
+  await expect(newTab.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(newTab.locator('.app')).toBeHidden();
+  await newTab.close();
+});
+
+test('one Admin and Doctor login opens all portals from Admin and only Doctor from Doctor', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm [name="password"]').press('Enter');
+
+  await expect(page).toHaveURL(/workspace=admin#overview$/);
+  await page.locator('#workspaceSwitcherToggle').focus();
+  await page.locator('#workspaceSwitcherToggle').press('Enter');
+  await expect(page.locator('#adminWorkspaceOption')).toBeVisible();
+  await expect(page.locator('#doctorWorkspaceOption')).toBeVisible();
+  await expect(page.locator('#frontOfficeWorkspaceOption')).toBeVisible();
+
+  const documentNavigations: string[] = [];
+  page.on('request', (request) => {
+    if (request.isNavigationRequest()) documentNavigations.push(request.url());
+  });
+  await page.locator('#doctorWorkspaceOption').click();
+  await expect(page).toHaveURL(/workspace=doctor#doctor$/);
+  await expect(page.locator('#doctor')).toBeVisible();
+  expect(documentNavigations).toHaveLength(0);
+  await expect(page.locator('a[data-section="overview"]')).toBeHidden();
+  await expect(page.locator('a[data-section="patients"]')).toBeHidden();
+  await expect(page.locator('a[data-section="nurse"]')).toBeHidden();
+  await expect(page.locator('a[data-section="finance"]')).toBeHidden();
+  await expect(page.locator('a[data-section="team"]')).toBeHidden();
+
+  await page.locator('#frontOfficeWorkspaceOption').click();
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Front Office + Nurse sign in');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateError')).toContainText('Only dedicated Nurse or Receptionist accounts');
+  await expect(page.locator('#cskLoginGate')).toBeVisible();
+
+  api.authenticated = true;
+  await page.evaluate(() => sessionStorage.setItem('csk-clinic-tab-session-v1', 'active'));
+  await page.goto('/index.html?workspace=front-office#patients');
+  await expect(page.locator('#cskLoginGate')).toBeVisible();
+  await expect(page.locator('#cskLoginGateError')).toContainText('Only dedicated Nurse or Receptionist accounts');
+});
+
+test('restoring an admin session selects its workspace without reloading the sign-in page', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  api.authenticated = true;
+  await page.addInitScript(() => sessionStorage.setItem('csk-clinic-tab-session-v1', 'active'));
+  const documentNavigations: string[] = [];
+  page.on('request', (request) => {
+    if (!request.isNavigationRequest()) return;
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/index.html')) documentNavigations.push(url.href);
+  });
+
+  await page.goto('/index.html');
+
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page).toHaveURL(/workspace=admin#overview$/);
+  expect(documentNavigations).toHaveLength(1);
+});
+
+test('refreshes visible clinic data in place every 30 seconds and pauses while a modal is open', async ({ page }) => {
+  await page.clock.install();
+  const api = await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html?workspace=admin#overview');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+
+  const initialPatientReads = api.patientListReads;
+  const initialPermissionReads = api.permissionReads;
+  await page.clock.fastForward(30_000);
+  await expect.poll(() => api.patientListReads).toBe(initialPatientReads + 1);
+  expect(api.permissionReads).toBe(initialPermissionReads);
+
+  await page.locator('#overview [data-open-modal="patientModal"]').click();
+  const patientReadsWithModalOpen = api.patientListReads;
+  await page.clock.fastForward(30_000);
+  expect(api.patientListReads).toBe(patientReadsWithModalOpen);
+});
+
+test('authorized administrator can open the protected Nurse login form from the login gate', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page);
+  await page.route('**/api/staff/roles', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        modules: [],
+        actions: ['view', 'create', 'edit', 'delete', 'manage'],
+        items: [
+          { id: 'nurse-role', name: 'Front Office + Nurse', systemRole: 'NURSE', isBuiltIn: true, permissions: [] },
+        ],
+      }),
+    });
+  });
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateCreate').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Administrator sign in');
+  await expect(page.locator('#cskLoginGatePrimary .csk-login-help'))
+    .toContainText('protected Nurse staff form will open directly');
+
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page).toHaveURL(/workspace=admin#team$/);
+  await expect(page.locator('#staffMemberModal')).toBeVisible();
+  await expect(page.locator('#staffMemberForm [name="roleId"]')).toHaveValue('nurse-role');
+  await expect(page.locator('#staffMemberForm [name="jobTitle"]')).toHaveValue('Nurse');
+  await expect(page.locator('#staffMemberForm [name="department"]')).toHaveValue('Nursing');
+  await expect(page.locator('#staffMemberForm [name="loginAccess"]')).toBeChecked();
+  await expect(page.locator('#staffMemberForm [name="email"]')).toHaveAttribute('required', '');
+  await expect(page.locator('#staffAdditionalRoles [value="nurse-role"]')).toBeChecked();
+  await expect(page.locator('#staffAdditionalRoles [value="nurse-role"]')).toBeDisabled();
+  await expect(page.locator('#staffAdditionalRoles')).toContainText('Front Office + Nurse (primary role)');
+});
+
+test('shows sign-in progress and opens the Nurse form before full clinic hydration finishes', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  api.blockPermissionRead = true;
+  let releasePatientList = () => {};
+  let markPatientListStarted = () => {};
+  const patientListGate = new Promise<void>((resolve) => {
+    releasePatientList = resolve;
+  });
+  const patientListStarted = new Promise<void>((resolve) => {
+    markPatientListStarted = resolve;
+  });
+  await page.route('**/api/staff/roles', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        modules: [],
+        actions: ['view', 'create', 'edit', 'delete', 'manage'],
+        items: [
+          { id: 'nurse-role', name: 'Front Office + Nurse', systemRole: 'NURSE', isBuiltIn: true, permissions: [] },
+        ],
+      }),
+    });
+  });
+  await page.route((url) => new URL(url).pathname === '/api/patients', async (route) => {
+    markPatientListStarted();
+    await patientListGate;
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ items: [], totalPages: 1 }),
+    });
+  });
+
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateCreate').click();
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  const submit = page.locator('#cskLoginGateForm button[type="submit"]');
+  await submit.click();
+
+  try {
+    await api.permissionRefreshStarted;
+    await expect(submit).toHaveText('Preparing Nurse form…');
+    await expect(submit).toHaveAttribute('aria-busy', 'true');
+    api.releasePermissionRefresh();
+    await patientListStarted;
+    await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+    await expect(page.locator('#staffMemberModal')).toBeVisible();
+  } finally {
+    api.releasePermissionRefresh();
+    releasePatientList();
+  }
+});
+
+test('non-administrator cannot create staff login access from the login gate', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page, 'NURSE');
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateCreate').click();
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Administrator sign in');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-nurse@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+
+  await expect(page.locator('#cskLoginGateError')).toContainText(
+    'Administrator authorization is required to create new login access.',
+  );
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await expect(page.locator('#staffMemberModal')).toBeHidden();
+});
+
+test('staff can open and mark a patient pre-registration workflow notification as read', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  api.notifications.push({
+    id: 'intake-notification-1',
+    title: 'New patient pre-registration',
+    message: 'A patient submitted contact details. Review them before creating a patient record.',
+    status: 'UNREAD',
+    resourceType: 'patient_intake_submission',
+    resourceId: 'intake-submission-1',
+  });
+
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+
+  await page.locator('[data-header-popover-toggle="notificationsPanel"]').click();
+  const notification = page.locator('[data-clinic-notification="intake-notification-1"]');
+  await expect(notification).toContainText('New patient pre-registration');
+  await notification.click();
+
+  await expect(page.locator('#patientIntakeSubmissionsModal')).toBeVisible();
+  expect(api.notificationReads).toEqual(['intake-notification-1']);
+  expect(api.notifications[0].status).toBe('READ');
+});
+
+test('doctor and nurse workspaces receive cross-workspace realtime popups', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await page.waitForTimeout(500);
+
+  await page.evaluate(() => {
+    const realtime = (window as Window & {
+      CSKClinicRealtime: { handleEvent: (event: Record<string, unknown>) => void };
+    }).CSKClinicRealtime;
+    realtime.handleEvent({
+      eventId: 'doctor-popup-test',
+      type: 'PATIENT_CHECKED_IN',
+      patientName: 'Test Patient',
+      patientCode: 'E2E-001',
+      doctorId: '00000000-0000-4000-8000-000000000005',
+      queueTokenId: 'queue-1',
+      tokenNumber: 4,
+    });
+  });
+  await expect(page.locator('#doctorRealtimeNotifications .doctor-realtime-toast'))
+    .toContainText('New Patient Assigned');
+  await expect(page.locator('#doctorRealtimeNotifications .doctor-realtime-toast'))
+    .toContainText('Test Patient');
+
+  await page.evaluate(() => {
+    const realtime = (window as Window & {
+      CSKClinicRealtime: { handleEvent: (event: Record<string, unknown>) => void };
+    }).CSKClinicRealtime;
+    realtime.handleEvent({
+      eventId: 'nurse-popup-test',
+      type: 'VISIT_COMPLETED',
+      patientName: 'Test Patient',
+      doctorName: 'Dr. Test',
+      queueTokenId: 'queue-1',
+      tokenNumber: 4,
+    });
+  });
+  await expect(page.locator('#nurseRealtimeNotifications .doctor-realtime-toast'))
+    .toContainText('Doctor Completed Visit');
+
+  await page.locator('[data-realtime-sound-toggle]').first().evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page.locator('[data-realtime-sound-toggle]').first()).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('admins can save clinic form options and update patient and prescription suggestions', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+
+  await page.locator('a[data-section="form-options"]').click();
+  await expect(page.locator('#form-options')).toBeVisible();
+  await expect(page.locator('#clinicFormOptionsBody tr[data-clinic-form-option-key]')).toHaveCount(2);
+  await page.locator('#clinicFormOptionsBody tr[data-clinic-form-option-key]').nth(0)
+    .locator('[data-clinic-form-option-field="label"]').fill('Penicillin allergy');
+  await page.locator('#clinicFormOptionsBody tr[data-clinic-form-option-key]').nth(1)
+    .locator('[data-clinic-form-option-active]').uncheck();
+
+  await page.locator('#clinicFormOptionLabel').fill('Pollen');
+  await page.locator('#clinicFormOptionAddForm button[type="submit"]').click();
+  await page.locator('#clinicFormOptionList').selectOption('prescriptionFrequencies');
+  await page.locator('#clinicFormOptionValue').fill('2-0-0');
+  await page.locator('#clinicFormOptionLabel').fill('Morning (custom)');
+  await page.locator('#clinicFormOptionAddForm button[type="submit"]').click();
+  await page.locator('#saveClinicFormOptions').click();
+  await expect(page.locator('#clinicFormOptionsStatus')).toHaveText('All changes saved');
+
+  expect(api.clinicFormOptions).toContainEqual(expect.objectContaining({
+    category: 'allergies',
+    value: 'Latex',
+    active: false,
+  }));
+  expect(api.clinicFormOptions).toContainEqual(expect.objectContaining({
+    category: 'allergies',
+    value: 'Pollen',
+    active: true,
+  }));
+  expect(api.clinicFormOptions).toContainEqual(expect.objectContaining({
+    category: 'allergies',
+    value: 'Penicillin allergy',
+    label: 'Penicillin allergy',
+  }));
+  expect(api.clinicFormOptions).toContainEqual(expect.objectContaining({
+    category: 'prescriptionFrequencies',
+    value: '2-0-0',
+    label: 'Morning (custom)',
+  }));
+
+  await page.reload();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page.locator('#form-options')).toBeVisible();
+  await expect(page.locator('#rxFrequencyOptions option[value="2-0-0"]')).toHaveCount(1);
+  await page.locator('a[data-section="patients"]').click();
+  await page.locator('#patients .patient-directory-actions [data-open-modal="patientModal"]').click();
+  await expect(page.locator('#patientModal [data-patient-tag-group="notes"] [data-value="Pollen"]')).toBeVisible();
+  await expect(page.locator('#patientModal [data-patient-tag-group="notes"] [data-value="Latex"]')).toHaveCount(0);
+  await expect(page.locator('#rxFrequencyOptions option[value="2-0-0"]')).toHaveCount(1);
+});
+
+test('admins can invite one login with both Clinic Admin and Doctor access', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page);
+  let createdStaffPayload: unknown;
+  await page.route('**/api/staff/roles', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        modules: [],
+        actions: ['view', 'create', 'edit', 'delete', 'manage'],
+        items: [
+          { id: 'admin-role', name: 'Clinic Admin', systemRole: 'CLINIC_ADMIN', isBuiltIn: true, permissions: [] },
+          { id: 'doctor-role', name: 'Doctor', systemRole: 'DOCTOR', isBuiltIn: true, permissions: [] },
+          { id: 'nurse-role', name: 'Front Office + Nurse', systemRole: 'NURSE', isBuiltIn: true, permissions: [] },
+        ],
+      }),
+    });
+  });
+  await page.route('**/api/staff/members', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [], total: 0, page: 1, pages: 0, summary: {} }),
+      });
+      return;
+    }
+    createdStaffPayload = route.request().postDataJSON();
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        member: { id: 'staff-profile', firstName: 'Clinic', lastName: 'Doctor' },
+        invitationToken: 'one-time-invitation-token',
+      }),
+    });
+  });
+  page.on('dialog', (dialog) => void dialog.dismiss());
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page).toHaveURL(/workspace=admin/);
+  await page.locator('a[data-section="team"]').click();
+  await expect(page.locator('#team')).toBeVisible();
+  await page.locator('#staffAddButton').click();
+
+  await page.locator('#staffMemberForm [name="firstName"]').fill('Clinic');
+  await page.locator('#staffMemberForm [name="lastName"]').fill('Doctor');
+  await page.locator('#staffMemberForm [name="phone"]').fill('+919876543210');
+  await page.locator('#staffMemberForm [name="email"]').fill('doctor@clinic.test');
+  await page.locator('#staffMemberForm [name="jobTitle"]').fill('Doctor');
+  await page.locator('#staffMemberForm [name="department"]').selectOption('Clinical');
+  await page.locator('#staffMemberForm [name="roleId"]').selectOption('admin-role');
+  await page.locator('#staffMemberForm [name="loginAccess"]').check();
+  await expect(page.locator('#staffAdditionalRolesSection')).toBeVisible();
+  await expect(page.locator('#staffAdditionalRoles [value="nurse-role"]')).toBeVisible();
+  await expect(page.locator('#staffAdditionalRoles [value="nurse-role"]')).toBeEnabled();
+  await page.locator('#staffAdditionalRoles [value="doctor-role"]').check();
+  await page.locator('#staffMemberForm button[type="submit"]').click();
+
+  await expect.poll(() => createdStaffPayload).toMatchObject({
+    email: 'doctor@clinic.test',
+    roleId: 'admin-role',
+    loginAccess: true,
+    additionalRoleIds: ['doctor-role'],
+  });
+  await expect(page.locator('#staffMemberModal')).toBeHidden();
+  await page.locator('#staffAddNurseButton').click();
+  await expect(page.locator('#staffMemberForm [name="roleId"]')).toHaveValue('nurse-role');
+  await expect(page.locator('#staffMemberForm [name="loginAccess"]')).toBeChecked();
+});
+
+test('staff edits show immediate saving feedback and do not wait for directory refresh', async ({ page }) => {
+  await mockAuthenticatedClinicApi(page);
+  const member = {
+    id: 'staff-profile',
+    employeeId: 'E2E-STAFF-001',
+    firstName: 'E2E',
+    lastName: 'Nurse',
+    dateOfBirth: null,
+    gender: null,
+    phone: '+919876543210',
+    email: 'nurse@clinic.test',
+    address: null,
+    jobTitle: 'Nurse',
+    department: 'Nursing',
+    roleId: 'nurse-role',
+    role: { id: 'nurse-role', name: 'Front Office + Nurse', systemRole: 'NURSE' },
+    joiningDate: '2026-12-10',
+    employmentType: 'FULL_TIME',
+    status: 'ACTIVE',
+    manager: null,
+    loginAccessEnabled: true,
+    loginRoles: ['NURSE'],
+  };
+  let updatedPayload: Record<string, unknown> | null = null;
+  let holdNextListRefresh = false;
+  let markPatchStarted = () => {};
+  let markRefreshStarted = () => {};
+  let markRefreshCompleted = () => {};
+  let releasePatch = () => {};
+  let releaseRefresh = () => {};
+  const patchStarted = new Promise<void>((resolve) => {
+    markPatchStarted = resolve;
+  });
+  const patchGate = new Promise<void>((resolve) => {
+    releasePatch = resolve;
+  });
+  const refreshStarted = new Promise<void>((resolve) => {
+    markRefreshStarted = resolve;
+  });
+  const refreshCompleted = new Promise<void>((resolve) => {
+    markRefreshCompleted = resolve;
+  });
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+
+  await page.route('**/api/staff/roles', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        modules: [],
+        actions: ['view', 'create', 'edit', 'delete', 'manage'],
+        items: [
+          { id: 'nurse-role', name: 'Front Office + Nurse', systemRole: 'NURSE', isBuiltIn: true, permissions: [] },
+        ],
+      }),
+    });
+  });
+  await page.route('**/api/staff/members**', async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api/, '');
+    const method = route.request().method();
+    const json = (body: unknown, status = 200) => route.fulfill({
+      status,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    });
+
+    if (path === '/staff/members' && method === 'GET') {
+      if (holdNextListRefresh) {
+        markRefreshStarted();
+        await refreshGate;
+        markRefreshCompleted();
+        holdNextListRefresh = false;
+      }
+      return json({ items: [member], total: 1, page: 1, pages: 1, summary: { totalMembers: 1, active: 1, withLogin: 1 } });
+    }
+    if (path === '/staff/members/staff-profile' && method === 'GET') return json(member);
+    if (path === '/staff/members/staff-profile' && method === 'PATCH') {
+      updatedPayload = route.request().postDataJSON() as Record<string, unknown>;
+      markPatchStarted();
+      await patchGate;
+      holdNextListRefresh = true;
+      return json({ ...member, ...updatedPayload });
+    }
+    return json({ message: 'Not found' }, 404);
+  });
+
+  await page.goto('/index.html');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await page.locator('a[data-section="team"]').click();
+  await expect(page.locator('#staffMembersBody')).toContainText('E2E Nurse');
+  await page.locator('#staffMembersBody [data-edit-staff="staff-profile"]').click();
+  await expect(page.locator('#staffMemberModal')).toBeVisible();
+  await page.locator('#staffMemberForm [name="jobTitle"]').fill('Senior Nurse');
+
+  const saveButton = page.locator('#staffMemberForm button[type="submit"]');
+  await expect(saveButton).toHaveCSS('touch-action', 'manipulation');
+  const maxTransitionSeconds = await saveButton.evaluate((button) => Math.max(
+    ...getComputedStyle(button).transitionDuration.split(',').map((duration) => {
+      const value = duration.trim();
+      const numericValue = Number.parseFloat(value);
+      return value.endsWith('ms') ? numericValue / 1000 : numericValue;
+    }),
+  ));
+  expect(maxTransitionSeconds).toBeLessThanOrEqual(0.08);
+
+  try {
+    await saveButton.click();
+    await patchStarted;
+    await expect(saveButton).toBeDisabled();
+    await expect(saveButton).toHaveText('Saving changes…');
+    releasePatch();
+    await expect.poll(() => updatedPayload).toMatchObject({
+      jobTitle: 'Senior Nurse',
+      additionalRoleIds: [],
+    });
+    await refreshStarted;
+    await expect(page.locator('#staffMemberModal')).toBeHidden();
+    await expect(page.locator('#toast')).toHaveText('Staff profile updated.');
+  } finally {
+    releasePatch();
+    releaseRefresh();
+  }
+  await refreshCompleted;
+});
+
+test('team navigation reuses permissions and loads staff panels concurrently', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html?workspace=admin#overview');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  expect(api.permissionReads).toBe(1);
+
+  await page.locator('a[data-section="team"]').click();
+  await expect(page.locator('#team')).toBeVisible();
+  await expect.poll(() => api.staffReadStartedAt.length).toBe(3);
+  await expect.poll(() => api.staffReadCompleted).toBe(3);
+  expect(api.permissionReads).toBe(1);
+  expect(Math.max(...api.staffReadStartedAt) - Math.min(...api.staffReadStartedAt)).toBeLessThan(100);
+
+  await page.locator('a[data-section="patients"]').click();
+  await page.locator('a[data-section="team"]').click();
+  expect(api.staffReadStartedAt).toHaveLength(3);
+  await page.locator('#staffRefreshButton').click();
+  await expect.poll(() => api.staffReadCompleted).toBe(6);
+  expect(api.permissionReads).toBe(1);
+});
+
+test('successful inventory saves do not wait for the full clinic refresh', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page);
+  await page.goto('/index.html?workspace=admin#overview');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-admin@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+
+  await page.goto('/index.html?workspace=front-office#patients');
+  await expect(page).toHaveURL(/workspace=front-office#patients/);
+  await expect(page.locator('a[data-section="pharmacy"]')).toBeVisible();
+
+  api.blockPermissionRead = true;
+  await page.locator('a[data-section="pharmacy"]').click();
   await page.locator('#pharmacy [data-pharmacy-tab="inventory"]').first().click();
-  await page.getByRole('button', { name: '＋ Add medicine' }).click();
-  await page.locator('#medicineForm [name="name"]').fill('E2E Test Medicine 500 mg');
-  await page.locator('#medicineForm [name="category"]').fill('E2E category');
-  await page.locator('#medicineForm [name="batch"]').fill('E2E-BATCH-001');
-  await page.locator('#medicineForm [name="expiry"]').fill(futureDate);
-  await page.locator('#medicineForm [name="quantity"]').fill('25');
-  await page.locator('#medicineForm [name="reorder"]').fill('5');
-  await page.locator('#medicineForm [name="cost"]').fill('4.25');
-  await page.locator('#medicineForm [name="price"]').fill('8.50');
-  await page.getByRole('button', { name: 'Save medicine' }).click();
-  const medicineId = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return records.medicines.find((medicine: { name: string }) => medicine.name === 'E2E Test Medicine 500 mg')?.id;
+  await expect(page.locator('#pharmacyInventory')).toBeVisible();
+  await page.locator('#addMedicineButton').click();
+  await page.locator('#medicineForm [name="name"]').fill('Fast save test medicine');
+  await page.locator('#medicineForm [name="quantity"]').fill('5');
+  await page.locator('#medicineForm [name="cost"]').fill('2');
+  await page.locator('#medicineForm [name="price"]').fill('3');
+
+  try {
+    await page.locator('#medicineForm button[type="submit"]').click();
+    await api.permissionRefreshStarted;
+    await expect(page.locator('#medicineModal')).toBeHidden();
+    await expect(page.getByText('Medicine added to inventory.')).toBeVisible();
+  } finally {
+    api.releasePermissionRefresh();
+  }
+});
+
+test('pharmacy queue loads the selected latest prescription for a patient with multiple visits', async ({ page }) => {
+  const patientId = '00000000-0000-4000-8000-000000000003';
+  const medicineId = '00000000-0000-4000-8000-000000000222';
+  const missingQuantityMedicineId = '00000000-0000-4000-8000-000000000231';
+  const missingPriceMedicineId = '00000000-0000-4000-8000-000000000233';
+  const patient = {
+    id: patientId,
+    fullName: 'Pharmacy Queue Patient',
+    patientCode: 'E2E-RX-0001',
+    mobile: '9876543210',
+    gender: 'FEMALE',
+  };
+  await mockAuthenticatedClinicApi(page, 'NURSE');
+  await page.route('**/api/patients/prescriptions', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: '00000000-0000-4000-8000-000000000223',
+          patientId,
+          patient,
+          visitDate: '2026-02-01',
+          prescriptionVersions: [
+            {
+              id: '00000000-0000-4000-8000-000000000224',
+              revision: 2,
+              createdAt: '2026-02-02T10:00:00.000Z',
+              medications: [{ id: '00000000-0000-4000-8000-000000000225', medicineId, name: 'Latest visit medicine', quantity: 3 }],
+            },
+            {
+              id: '00000000-0000-4000-8000-000000000226',
+              revision: 1,
+              createdAt: '2026-02-01T10:00:00.000Z',
+              medications: [{ id: '00000000-0000-4000-8000-000000000227', medicineId, name: 'Old visit medicine', quantity: 3 }],
+            },
+          ],
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000228',
+          patientId,
+          patient,
+          visitDate: '2026-03-01',
+          prescriptionVersions: [{
+            id: '00000000-0000-4000-8000-000000000229',
+            revision: 3,
+            createdAt: '2026-03-02T10:00:00.000Z',
+            medications: [
+              { id: '00000000-0000-4000-8000-000000000230', medicineId, name: 'Selected visit medicine', quantity: 3 },
+              { id: '00000000-0000-4000-8000-000000000232', medicineId: missingQuantityMedicineId, name: 'Quantity missing medicine' },
+              { id: '00000000-0000-4000-8000-000000000234', medicineId: missingPriceMedicineId, name: 'Price missing medicine', quantity: 2 },
+              {
+                id: '00000000-0000-4000-8000-000000000235',
+                section: 'INJECTION',
+                name: 'Unlinked test injection',
+                strength: '10 mg/ml',
+                dosage: '1 ml',
+                route: 'IM',
+                quantity: 1,
+              },
+            ],
+          }],
+        },
+      ]),
+    });
   });
-  expect(medicineId).toBeTruthy();
-
-  const medicineRow = page.locator('#medicinesTable tr', { hasText: 'E2E Test Medicine 500 mg' });
-  page.once('dialog', (dialog) => dialog.accept('5'));
-  await medicineRow.getByRole('button', { name: /Stock/ }).click();
-  await expect(medicineRow).toContainText('30 units');
-
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ New appointment' }).click();
-  await page.locator('#appointmentForm [name="patientId"]').selectOption(patientId);
-  await page.locator('#appointmentForm [name="doctor"]').fill('Dr. E2E Workflow');
-  await page.locator('#appointmentForm [name="department"]').fill('General medicine');
-  await page.locator('#appointmentForm [name="date"]').fill(today);
-  await page.locator('#appointmentForm [name="time"]').fill('18:30');
-  await page.locator('#appointmentForm [name="reason"]').fill('Complete workflow visit');
-  await page.getByRole('button', { name: 'Save appointment' }).click();
-  const appointmentId = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return records.appointments.find((appointment: { reason: string }) => appointment.reason === 'Complete workflow visit')?.id;
+  await page.route('**/api/medicines**', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        items: [{
+          id: medicineId,
+          name: 'Selected visit medicine',
+          category: 'Bandage',
+          productSize: '500 mg',
+          quantity: 93,
+          sellingPrice: 250,
+          active: true,
+        }, {
+          id: missingQuantityMedicineId,
+          name: 'Quantity missing medicine',
+          productSize: '250 mg',
+          batchNumber: 'E2E-QTY-01',
+          quantity: 10,
+          sellingPrice: 5,
+          active: true,
+        }, {
+          id: missingPriceMedicineId,
+          name: 'Price missing medicine',
+          productSize: '100 mg',
+          batchNumber: 'E2E-PRICE-01',
+          quantity: 10,
+          sellingPrice: 0,
+          active: true,
+        }],
+        totalPages: 1,
+      }),
+    });
   });
-  expect(appointmentId).toBeTruthy();
 
-  await page.getByRole('link', { name: 'Token queue' }).click();
-  await page.getByRole('button', { name: '＋ Add to queue' }).click();
-  await page.locator('#queueAppointmentSelect').selectOption(appointmentId);
-  await page.locator('#queueForm [name="priority"]').selectOption('EMERGENCY');
-  await page.locator('#queueForm [name="reason"]').fill('Complete workflow visit');
-  await page.getByRole('button', { name: 'Issue queue token' }).click();
-  const queueRow = page.locator('#queueTable tr', { hasText: 'E2E Complete Patient' });
-  await expect(queueRow).toContainText('T001');
-  await expect(queueRow).toContainText('Emergency');
-  await queueRow.getByRole('button', { name: 'Record intake' }).click();
-  await page.locator('#nurseIntakeForm [name="chiefComplaint"]').fill('Synthetic symptom entry');
-  await page.locator('#nurseIntakeForm [name="symptoms"]').fill('Symptoms recorded by nursing');
+  await page.goto('/index.html?workspace=nurse');
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-nurse@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page.locator('#cskLoginGateForm')).toBeHidden();
+  await expect(page.locator('a[data-section="pharmacy"]')).toBeVisible();
+  await page.locator('a[data-section="pharmacy"]').click();
+  await page.locator('#pharmacy [data-pharmacy-tab="pos"]').first().click();
+
+  const queueRows = page.locator('#pharmacyPrescriptionQueueRows tr');
+  await expect(queueRows).toHaveCount(2);
+  await expect(page.locator('#pharmacyPrescriptionQueueRows')).toContainText('Rx revision 2');
+  await expect(page.locator('#pharmacyPrescriptionQueueRows')).not.toContainText('Rx revision 1');
+  await queueRows.nth(0).locator('[data-pharmacy-load-prescription]').click();
+
+  const prescriptionRows = page.locator('#pharmacyPosItemsTable tr[data-prescription-row]');
+  await expect(prescriptionRows).toHaveCount(4);
+  await expect(page.locator('#pharmacyPosPrescriptionNote')).toContainText('Total prescribed items: 4');
+  await expect(page.locator('#pharmacyPosItemCount')).toContainText('4 Rx items loaded · 1 billable line');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Selected visit medicine');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Bandage');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('₹250');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('₹750');
+  await expect(page.locator('#pharmacyPosGrandTotal')).toContainText('₹750');
+  await expect(page.locator('#pharmacyPosCollect')).toContainText('Collect');
+  await expect(page.locator('#pharmacyPosCollect')).toContainText('₹750');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Quantity missing medicine');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Pending Doctor Confirmation — Quantity Required');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Price missing medicine');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Price Required');
+  await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Unlinked test injection');
+  await expect(prescriptionRows.locator('[data-pos-quantity]')).toHaveCount(1);
+  await queueRows.nth(0).locator('[data-pharmacy-load-prescription]').click();
+  await expect(prescriptionRows).toHaveCount(4);
+});
+
+test('nurses can use restricted workspace and Front Office patient, queue, and intake workflows', async ({ page }) => {
+  const api = await mockAuthenticatedClinicApi(page, 'NURSE');
+  await page.goto('/index.html?workspace=nurse');
+
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-nurse@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+
+  await expect(page).toHaveURL(/workspace=nurse#nurse/);
+  await expect(page.locator('body')).toHaveClass(/workspace-nurse/);
+  await expect(page.locator('#nurse')).toBeVisible();
+  await expect(page.locator('a[data-section="finance"]')).toBeHidden();
+  await expect(page.locator('a[data-section="billing"]')).toBeHidden();
+  await expect(page.locator('a[data-section="team"]')).toBeHidden();
+  await expect(page.locator('a[data-section="reports"]')).toBeHidden();
+  await expect(page.locator('#nurse')).not.toContainText('Visit billing');
+  await page.locator('#workspaceSwitcherToggle').click();
+  await expect(page.locator('#adminWorkspaceOption')).toBeHidden();
+  await expect(page.locator('#doctorWorkspaceOption')).toBeHidden();
+  await expect(page.locator('#frontOfficeWorkspaceOption')).toBeVisible();
+
+  await page.locator('a[data-section="pharmacy"]').click();
+  await expect(page.locator('#pharmacy')).toBeVisible();
+  await expect(page.locator('#pharmacyInventory')).toBeVisible();
+  await expect(page.locator('#pharmacyDashboard')).toBeHidden();
+  await expect(page.locator('#pharmacyPos')).toBeHidden();
+
+  await page.evaluate(() => {
+    window.location.hash = 'finance';
+  });
+  await expect(page.locator('#nurse')).toBeVisible();
+  await expect(page.locator('#finance')).toBeHidden();
+
+  await page.locator('#frontOfficeWorkspaceOption').click();
+  await expect(page.locator('#cskLoginGateTitle')).toHaveText('Front Office + Nurse sign in');
+  await expect(page.locator('#cskLoginGateCreate')).toBeHidden();
+  await page.locator('#cskLoginGateForm [name="identifier"]').fill('e2e-nurse@example.test');
+  await page.locator('#cskLoginGateForm [name="password"]').fill('E2eTestPassword123!');
+  await page.locator('#cskLoginGateForm button[type="submit"]').click();
+  await expect(page).toHaveURL(/workspace=front-office#patients/);
+  await expect(page.locator('body')).toHaveClass(/workspace-front-office/);
+  await expect(page.locator('#adminWorkspaceOption')).toBeHidden();
+  await expect(page.locator('#doctorWorkspaceOption')).toBeHidden();
+  await expect(page.locator('a[data-section="patients"]')).toBeVisible();
+  await expect(page.locator('a[data-section="billing"]')).toBeVisible();
+  await expect(page.locator('a[data-section="pharmacy"]')).toBeVisible();
+  await expect(page.locator('a[data-section="prescriptions"]')).toBeVisible();
+  await page.locator('a[data-section="pharmacy"]').click();
+  await expect(page.locator('#pharmacy')).toBeVisible();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="pos"]')).toBeVisible();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="inventory"]')).toBeVisible();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="dashboard"]')).toBeHidden();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="sales"]')).toBeHidden();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="orders"]')).toBeHidden();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="purchases"]')).toBeHidden();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="profit"]')).toBeHidden();
+  await expect(page.locator('#pharmacy .pharmacy-tab[data-pharmacy-tab="reports"]')).toBeHidden();
+  await expect(page.locator('#cskLoginGate')).toBeHidden();
+  expect(api.loginRequests).toBe(2);
+  expect(api.loginAccessCodes).toEqual([undefined, undefined]);
+
+  await page.locator('a[data-section="appointments"]').click();
+  await expect(page.locator('#patientQueueTable')).toContainText('Nurse Workflow Patient');
+  await page.locator('#patientQueueTable [data-record-queue-intake]').click();
+  await page.locator('#nurseIntakeForm [name="chiefComplaint"]').fill('E2E intake assessment');
   await page.locator('#nurseIntakeForm [name="bloodPressure"]').fill('120/80');
   await page.locator('#nurseIntakeForm [name="temperatureC"]').fill('36.8');
   await page.locator('#nurseIntakeForm [name="pulseBpm"]').fill('72');
   await page.locator('#nurseIntakeForm [name="spo2Percent"]').fill('98');
-  await page.locator('#nurseIntakeForm [name="cbgMgDl"]').fill('100');
-  await page.locator('#nurseIntakeForm [name="weightKg"]').fill('70');
-  await page.locator('#nurseIntakeForm [name="heightCm"]').fill('175');
-  await page.getByRole('button', { name: 'Send to doctor' }).click();
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  const doctorQueueRow = page.locator('#doctorQueueTable tr', { hasText: 'E2E Complete Patient' });
-  await doctorQueueRow.getByRole('button', { name: 'Open consultation' }).click();
-  await expect(page.locator('#nurseHandoffDetails')).toContainText('Synthetic symptom entry');
-  await expect(page.locator('#nurseHandoffDetails')).toContainText('Symptoms recorded by nursing');
-  await expect(page.locator('#patientEncounterForm [name="symptoms"]')).toHaveCount(0);
-  await expect(page.locator('#patientEncounterForm [name="bloodPressure"]')).toHaveCount(0);
-  await page.locator('#patientEncounterForm [name="doctorName"]').fill('Dr. E2E Workflow');
-  await page.locator('#patientEncounterForm [name="visitDate"]').fill(today);
-  await page.locator('#patientEncounterForm [name="diagnosis"]').fill('E2E test diagnosis');
-  await page.locator('#patientEncounterForm [name="consultationNotes"]').fill('Synthetic consultation notes for workflow validation.');
-  await page.locator('#patientEncounterForm [name="prescriptions"]').fill('Synthetic prescription note');
-  await page.locator('#patientEncounterForm [name="tests"]').fill('CBC workflow test');
-  await page.locator('#patientEncounterForm [name="investigationAdvice"]').fill('Synthetic investigation advice');
-  await page.locator('#patientEncounterForm [name="referralDetails"]').fill('Synthetic referral details');
-  await page.locator('#patientEncounterForm [name="followUpDate"]').fill(futureDate);
-  await page.locator('#patientEncounterForm [name="followUpInstructions"]').fill('Synthetic follow-up instruction');
-  await page.getByRole('button', { name: '＋ Add medicine' }).click();
-  await page.locator('.prescription-medicine').selectOption(medicineId);
-  await page.locator('.prescription-dosage').fill('E2E dose');
-  await page.locator('.prescription-frequency').fill('E2E frequency');
-  await page.locator('.prescription-duration').fill('5');
-  await page.locator('.prescription-quantity').fill('10');
-  await page.locator('.prescription-instructions').fill('Synthetic administration instruction');
-  await page.getByRole('button', { name: '＋ Add report' }).click();
-  await page.locator('.patient-report-name').fill('E2E synthetic report');
-  await page.locator('.patient-report-date').fill(today);
-  await page.locator('.patient-report-notes').fill('Synthetic report result');
-  await page.locator('.patient-report-file').setInputFiles({
-    name: 'e2e-report.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('Synthetic report file for automated workflow testing.'),
+  await page.locator('#nurseIntakeForm button[type="submit"][value="SUBMITTED"]').click();
+  await expect(page.locator('#toast')).toContainText('Nurse intake sent to the doctor worklist.');
+  expect(api.nurseIntakePayload).toMatchObject({
+    status: 'SUBMITTED',
+    chiefComplaint: 'E2E intake assessment',
+    bloodPressure: '120/80',
+    temperatureC: 36.8,
+    pulseBpm: 72,
+    spo2Percent: 98,
   });
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('E2E test diagnosis');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Symptoms recorded by nursing');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('120/80');
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Synthetic report result');
 
-  await page.locator('#patientRecordsModal').getByRole('button', { name: 'Invoice remaining' }).click();
-  await expect(page.locator('#invoiceModal')).toBeVisible();
-  await expect(page.locator('#invoiceForm [name="patientId"]')).toBeDisabled();
-  await page.getByRole('button', { name: '＋ Add item' }).click();
-  await page.locator('.invoice-line').nth(1).locator('.line-product').selectOption('consultation');
-  await page.locator('#invoiceForm [name="date"]').fill(today);
-  await page.locator('#invoiceForm [name="template"]').selectOption('detailed');
-  await page.locator('#invoiceForm [name="discount"]').fill('10');
-  await page.locator('#invoiceForm [name="taxRate"]').fill('5');
-  await page.locator('#invoiceForm [name="paid"]').fill('50');
-  await page.locator('#invoiceForm [name="paymentMethod"]').selectOption('UPI');
-  await page.locator('#invoiceForm [name="notes"]').fill('Synthetic workflow invoice');
-  await page.getByRole('button', { name: 'Save & print invoice' }).click();
-  await expect(page.locator('#printRoot')).toContainText('E2E Complete Patient');
-  await page.locator('#printRoot [data-close-print-preview]').click();
-
-  const invoiceRow = page.locator('#invoicesTable tr', { hasText: 'E2E Complete Patient' });
-  await expect(invoiceRow).toContainText('Part paid');
-  await invoiceRow.getByRole('button', { name: 'Receive payment' }).click();
-  await page.locator('#paymentForm [name="amount"]').fill('100');
-  await page.locator('#paymentForm [name="method"]').selectOption('UPI');
-  await page.locator('#paymentForm [name="reference"]').fill('E2E-UPI-001');
-  await page.getByRole('button', { name: 'Record & print receipt' }).click();
-  await expect(page.locator('#printRoot')).toContainText('PAYMENT RECEIPT');
-  await page.locator('#printRoot [data-close-print-preview]').click();
-  await expect(invoiceRow).toContainText('Part paid');
-
-  await invoiceRow.getByRole('button', { name: 'Receive payment' }).click();
-  const remainingBalance = await page.evaluate(() => {
-    const records = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    const invoice = records.invoices.find((item: { patientId: string }) => item.patientId === records.patients.find((patient: { name: string }) => patient.name === 'E2E Complete Patient')?.id);
-    return (Number(invoice.total) - Number(invoice.paid)).toFixed(2);
+  await page.locator('a[data-section="patients"]').click();
+  await page.locator('#patients .patient-directory-actions [data-open-modal="patientModal"]').click();
+  await page.locator('#patientForm [name="firstName"]').fill('Nurse');
+  await page.locator('#patientForm [name="lastName"]').fill('Registration');
+  await page.locator('#patientForm [name="gender"]').selectOption('Female');
+  await page.locator('#patientForm [name="phone"]').fill('9876543211');
+  await page.locator('#patientModal .patient-form-footer [data-patient-save-button]').click();
+  await expect(page.locator('#patientRegistrationSuccess')).toBeVisible();
+  expect(api.patientCreatePayload).toEqual({
+    fullName: 'Nurse Registration',
+    mobile: '9876543211',
+    gender: 'FEMALE',
   });
-  await page.locator('#paymentForm [name="amount"]').fill(remainingBalance);
-  await page.locator('#paymentForm [name="method"]').selectOption('Cash');
-  await page.locator('#paymentForm [name="reference"]').fill('E2E-FINAL-001');
-  await page.getByRole('button', { name: 'Record & print receipt' }).click();
-  await expect(page.locator('#printRoot')).toContainText('PAYMENT RECEIPT');
-  await page.locator('#printRoot [data-close-print-preview]').click();
-  await expect(invoiceRow).toContainText('Paid');
-
-  const finalRecords = await page.evaluate(() => JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}'));
-  expect(finalRecords.medicines.find((medicine: { id: string }) => medicine.id === medicineId)?.quantity).toBe(20);
-  expect(finalRecords.invoices.find((invoice: { patientId: string }) => invoice.patientId === patientId)?.payments).toHaveLength(3);
-
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.locator('#patientsTable tr', { hasText: 'E2E Complete Patient' }).getByRole('button', { name: 'Visits' }).click();
-  await page.locator('#patientEncounterForm [name="encounterType"]').selectOption('IPD');
-  await page.locator('#patientEncounterForm [name="doctorName"]').fill('Dr. E2E Inpatient');
-  await page.locator('#patientEncounterForm [name="visitDate"]').fill(today);
-  await page.locator('#patientEncounterForm [name="admittedAt"]').fill(admissionDateTime);
-  await page.locator('#patientEncounterForm [name="ward"]').fill('E2E Ward');
-  await page.locator('#patientEncounterForm [name="bed"]').fill('E2E-01');
-  await page.locator('#patientEncounterForm [name="diagnosis"]').fill('E2E inpatient record');
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  const dischargeButton = page.locator('#patientRecordsHistory [data-discharge-record]');
-  await expect(dischargeButton).toBeVisible();
-  page.once('dialog', (dialog) => dialog.accept());
-  await dischargeButton.click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Closed');
-
-  await page.locator('#patientRecordsModal [data-close-modal]').first().click();
-  await page.getByRole('link', { name: 'Clinic settings' }).click();
-  await page.locator('#settingsForm [name="clinicName"]').fill('CSK Clinic E2E Test');
-  await page.locator('#settingsForm [name="phone"]').fill('9000000000');
-  await page.locator('#settingsForm [name="address"]').fill('E2E Test Address');
-  await page.getByRole('button', { name: 'Save clinic details' }).click();
-  await expect(page.locator('#settingsForm [name="clinicName"]')).toHaveValue('CSK Clinic E2E Test');
-
-  await page.getByRole('link', { name: 'Reports' }).click();
-  await expect(page.locator('#reportPatients')).toHaveText('4');
-  await expect(page.locator('#reportInvoices')).toHaveText('1');
-  const persistedSettings = await page.evaluate(() => JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}').settings);
-  expect(persistedSettings.clinicName).toBe('CSK Clinic E2E Test');
 });
 
-test.skip('clinical encounter editing workflow has been removed', async ({ page }) => {
-  await page.getByRole('link', { name: /Patients/ }).click();
-  await page.getByRole('button', { name: '＋ Add patient' }).click();
-  await page.locator('#patientForm [name="name"]').fill('E2E Repeat Patient');
-  await page.locator('#patientForm [name="phone"]').fill('9000000088');
-  await page.getByRole('button', { name: 'Save patient' }).click();
+test('short portal routes open the matching workspace', async ({ page }) => {
+  await mockUnauthenticatedClinicApi(page);
 
-  await page.locator('#patientsTable').getByText('E2E Repeat Patient').waitFor();
-  await page.locator('#patientsTable tr', { hasText: 'E2E Repeat Patient' })
-    .getByRole('button', { name: 'View visits' })
-    .click();
-  await expect(page.getByRole('heading', { name: 'Patient visit history' })).toBeVisible();
+  await page.goto('/admin');
+  await expect(page).toHaveURL(/workspace=front-office#overview/);
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
 
-  await page.locator('#patientEncounterForm [name="doctorName"]').fill('Dr. E2E');
-  const visitDate = await page.locator('#patientEncounterForm [name="visitDate"]').inputValue();
-  const futureDate = await page.evaluate(() => {
-    const date = new Date();
-    date.setDate(date.getDate() + 1);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  });
-  await page.locator('#patientEncounterForm [name="visitDate"]').fill(futureDate);
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  await expect(page.locator('#toast')).toHaveText('Visit date cannot be in the future.');
+  await page.goto('/front-office');
+  await expect(page).toHaveURL(/workspace=nurse#nurse/);
+  await expect(page.locator('body')).toHaveClass(/workspace-nurse/);
 
-  await page.locator('#patientEncounterForm [name="visitDate"]').fill(visitDate);
-  const pastDate = await page.evaluate(() => {
-    const date = new Date();
-    date.setDate(date.getDate() - 1);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  });
-  await page.locator('#patientEncounterForm [name="followUpDate"]').fill(pastDate);
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  await expect(page.locator('#toast')).toHaveText('Follow-up date cannot be earlier than the visit date.');
-  await page.locator('#patientEncounterForm [name="followUpDate"]').fill('');
+  await page.goto('/doctor');
+  await expect(page).toHaveURL(/workspace=doctor#doctor/);
 
-  await page.locator('#patientEncounterForm [name="diagnosis"]').fill('Upper respiratory infection');
-  await expect(page.locator('#patientEncounterForm [name="symptoms"]')).toHaveCount(0);
-  await expect(page.locator('#patientEncounterForm [name="bloodPressure"]')).toHaveCount(0);
-  await expect(page.locator('#patientEncounterForm [name="knownCase"]')).toHaveCount(0);
-  await page.locator('#patientEncounterForm [name="investigationAdvice"]').fill('CBC');
-
-  await page.getByRole('button', { name: '＋ Add report' }).click();
-  await page.locator('.patient-report-name').fill('CBC');
-  await page.locator('.patient-report-notes').fill('Within normal limits');
-  await page.locator('.patient-report-file').setInputFiles({
-    name: 'malformed.pdf',
-    mimeType: 'application/pdf',
-    buffer: Buffer.from('not a PDF'),
-  });
-  await expect(page.locator('#toast')).toHaveText('The selected file does not match its allowed file type.');
-  await page.locator('.patient-report-file').setInputFiles({
-    name: 'cbc-report.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('CBC results: within normal limits'),
-  });
-
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).last().click();
-  await page.locator('#patientsTable tr', { hasText: 'E2E Repeat Patient' })
-    .getByRole('button', { name: 'View visits' })
-    .click();
-
-  await expect(page.locator('#patientRecordsHistory').getByRole('heading', { name: 'Upper respiratory infection' })).toBeVisible();
-  await expect(page.getByText('Within normal limits')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Download cbc-report.txt' })).toBeVisible();
-
-  await page.locator('#patientHistorySearch').fill('within normal limits');
-  await expect(page.locator('#patientRecordsHistory').getByRole('heading', { name: 'Upper respiratory infection' })).toBeVisible();
-  await page.locator('#patientHistorySearch').fill('no such visit');
-  await expect(page.getByText('No visits match these filters.')).toBeVisible();
-  await page.getByRole('button', { name: 'Clear filters' }).click();
-
-  await page.locator('#patientHistoryFrom').fill(visitDate);
-  await page.locator('#patientHistoryTo').fill(visitDate);
-  await expect(page.locator('#patientRecordsHistory').getByRole('heading', { name: 'Upper respiratory infection' })).toBeVisible();
-  await page.locator('#patientHistoryFrom').fill(futureDate);
-  await expect(page.getByText('Start date must be on or before end date.')).toBeVisible();
-  await page.getByRole('button', { name: 'Clear filters' }).click();
-
-  const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download CSV' }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/^patient-history-.*\.csv$/);
-  const csvPath = await download.path();
-  if (!csvPath) throw new Error('Patient history CSV was not written to a temporary file.');
-  expect(await readFile(csvPath, 'utf8')).toContain('Upper respiratory infection');
-
-  await page.locator('#patientHistoryDoctor').selectOption({ label: 'Dr. E2E' });
-  await page.locator('#patientHistoryType').selectOption('OPD');
-  await page.locator('#patientHistoryStatus').selectOption('OPEN');
-  await page.locator('#patientHistoryContent').selectOption('tests');
-  await expect(page.locator('#patientRecordsHistory').getByRole('heading', { name: 'Upper respiratory infection' })).toBeVisible();
-  await page.locator('#patientHistoryContent').selectOption('reports');
-  await expect(page.locator('#patientRecordsHistory').getByRole('heading', { name: 'Upper respiratory infection' })).toBeVisible();
-  await page.locator('#patientHistoryType').selectOption('IPD');
-  await expect(page.getByText('No visits match these filters.')).toBeVisible();
-  await page.locator('#patientHistoryType').selectOption('OPD');
-
-  const popupPromise = page.waitForEvent('popup');
-  await page.getByRole('button', { name: 'Print filtered history' }).click();
-  const printPage = await popupPromise;
-  await expect(printPage.locator('body')).toContainText('Within normal limits');
-  await expect(printPage.locator('body')).toContainText('Doctor: Dr. E2E');
-  await expect(printPage.locator('body')).toContainText('Visit type: OPD');
-  await expect(printPage.locator('body')).toContainText('Status: Open / admitted');
-  await expect(printPage.locator('body')).toContainText('Includes: Reports / attachments');
+  await page.goto('/login');
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
 });
 
-test('global search finds records across clinic sections', async ({ page }) => {
-  await page.evaluate(() => {
-    const key = 'csk-clinic-management-v1';
-    const data = JSON.parse(localStorage.getItem(key) || '{}');
-    data.demoDataVersion = 1;
-    data.invoices = [{
-      id: 'search-invoice',
-      number: 'CSK-INV-SEARCH-1',
-      patientId: 'patient-demo-1',
-      date: '2026-11-18',
-      total: 250,
-      paid: 0,
-      payments: [],
-      items: [],
-      createdAt: '2026-11-18T10:00:00.000Z',
-    }];
-    data.patients = [{
-      id: 'patient-demo-1',
-      code: 'CSK-2048',
-      name: 'Aisha Nair',
-      phone: '98765 43210',
-      email: 'aisha@example.com',
-      dob: '1992-06-18',
-      gender: 'Female',
-      bloodGroup: 'O+',
-      status: 'Active',
-      createdAt: '2026-11-18T10:00:00.000Z',
-    }];
-    data.appointments = [{
-      id: 'appointment-demo-1',
-      patientId: 'patient-demo-1',
-      doctor: 'Dr. Meera Nair',
-      department: 'Cardiology',
-      date: '2026-11-19',
-      time: '09:30',
-      reason: 'Follow-up',
-      status: 'Scheduled',
-    }];
-    data.medicines = [{
-      id: 'medicine-demo-1',
-      name: 'Amoxicillin 250 mg',
-      category: 'Antibiotic',
-      batch: 'AMX-2406',
-      expiry: '2027-04-01',
-      quantity: 18,
-      reorder: 20,
-      cost: 6,
-      price: 9,
-    }];
-    localStorage.setItem(key, JSON.stringify(data));
-  });
-  await page.reload();
-
-  const search = page.locator('#globalSearch');
-  await search.fill('AMX-2406');
-  await expect(page.locator('#globalSearchResults [data-global-search-result]').first()).toContainText('Amoxicillin 250 mg');
-  await page.locator('#globalSearchResults [data-global-search-result]').first().click();
-  await expect(page.locator('#pharmacy')).toHaveClass(/active/);
-  await expect(page.locator('#medicinesTable')).toContainText('Amoxicillin 250 mg');
-
-  await search.fill('CSK-INV-SEARCH-1');
-  await page.locator('#globalSearchResults [data-global-search-result]').first().click();
-  await expect(page.locator('#billing')).toHaveClass(/active/);
-  await expect(page.locator('#invoicesTable')).toContainText('CSK-INV-SEARCH-1');
-
-  await search.fill('Aisha Nair');
-  await search.press('ArrowDown');
-  await search.press('Enter');
-  await expect(page.locator('#appointments')).toHaveClass(/active/);
-  await expect(page.locator('#appointmentsTable')).toContainText('Aisha Nair');
-});
-
-test('daily collections use payment dates and dashboard reports print', async ({ page }) => {
-  await page.evaluate(() => {
-    const key = 'csk-clinic-management-v1';
-    const data = JSON.parse(localStorage.getItem(key) || '{}');
-    data.demoDataVersion = 1;
-    const asLocalDate = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    const today = new Date();
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    data.invoices = [
-      {
-        id: 'paid-yesterday',
-        number: 'CSK-INV-YESTERDAY',
-        patientId: 'patient-demo-1',
-        date: asLocalDate(yesterday),
-        total: 100,
-        paid: 100,
-        payments: [{ amount: 100, date: `${asLocalDate(yesterday)}T12:00:00` }],
-        items: [],
-      },
-      {
-        id: 'paid-today',
-        number: 'CSK-INV-TODAY',
-        patientId: 'patient-demo-1',
-        date: asLocalDate(yesterday),
-        total: 200,
-        paid: 50,
-        payments: [{ amount: 50, date: today.toISOString() }],
-        items: [],
-      },
-    ];
-    data.medicines = [{
-      id: 'report-low-stock',
-      name: 'Report low stock item',
-      category: 'Test',
-      quantity: 1,
-      reorder: 5,
-      expiry: '',
-    }];
-    localStorage.setItem(key, JSON.stringify(data));
-  });
-  await page.reload();
-
-  await expect(page.locator('#todayRevenue')).toContainText('50');
-  await page.evaluate(() => { window.print = () => {}; });
-  await page.getByRole('button', { name: 'Print report' }).click();
-  await expect(page.locator('#printRoot')).toContainText('Clinic activity report');
-  await expect(page.locator('#printRoot')).toContainText('Payments received in period');
-  await page.getByRole('button', { name: 'Close preview' }).click();
-
-  await page.getByRole('link', { name: 'Reports' }).click();
-  const reportToday = await page.evaluate(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  });
-  await page.locator('#reportFrom').fill(reportToday);
-  await page.locator('#reportTo').fill(reportToday);
-  await expect(page.locator('.report-period-presets button.active')).toHaveCount(0);
-  await expect(page.locator('#reportInvoiceTotal')).toHaveText('₹0.00');
-  await expect(page.locator('#reportPaidTotal')).toContainText('50');
-  await expect(page.locator('#reportPaymentMethods')).toContainText('₹50.00');
-  await expect(page.locator('#reportActivityTrend .report-trend-day')).toHaveCount(1);
-  const reportDownloadPromise = page.waitForEvent('download');
-  await page.locator('#reportExport').click();
-  const reportDownload = await reportDownloadPromise;
-  expect(reportDownload.suggestedFilename()).toMatch(/^csk-clinic-report-.*\.csv$/);
-  const reportCsvPath = await reportDownload.path();
-  if (!reportCsvPath) throw new Error('Clinic report CSV was not written to a temporary file.');
-  const reportCsv = await readFile(reportCsvPath, 'utf8');
-  expect(reportCsv).toContain('"Payments received in period"');
-  expect(reportCsv).toContain('"Payment"');
-  expect(reportCsv).toContain('"Inventory alert"');
-  await page.getByRole('button', { name: 'Print report' }).click();
-  await expect(page.locator('#printRoot')).toContainText('Outstanding on period invoices');
-  await expect(page.locator('#printRoot')).toContainText('Payment register');
-});
-
-test('pharmacy suppliers, partial goods receipts, and purchase reports work', async ({ page }) => {
-  await page.getByRole('link', { name: 'Pharmacy' }).click();
-  await page.locator('#pharmacy [data-pharmacy-tab="purchases"]').first().click();
-
-  await page.getByRole('button', { name: '＋ Add supplier' }).click();
-  await page.locator('#supplierForm [name="name"]').fill('E2E Medical Supplier');
-  await page.locator('#supplierForm [name="contactName"]').fill('E2E Contact');
-  await page.locator('#supplierForm [name="phone"]').fill('9000000021');
-  await page.getByRole('button', { name: 'Save supplier' }).click();
-  await expect(page.locator('#suppliersTable')).toContainText('E2E Medical Supplier');
-
-  await page.getByRole('button', { name: '＋ New purchase order' }).click();
-  await page.locator('#purchaseOrderForm [name="supplierId"]').selectOption({ label: 'E2E Medical Supplier' });
-  await page.locator('#purchaseOrderLines .purchase-line-medicine').selectOption('medicine-demo-1');
-  await page.locator('#purchaseOrderLines .purchase-line-quantity').fill('3');
-  await page.locator('#purchaseOrderLines .purchase-line-cost').fill('2.50');
-  await page.getByRole('button', { name: 'Create purchase order' }).click();
-  const purchaseRow = page.locator('#purchaseOrdersTable tr', { hasText: 'PO-000001' });
-  await expect(purchaseRow).toContainText('ordered');
-
-  await purchaseRow.getByRole('button', { name: 'Receive' }).click();
-  await page.locator('#purchaseReceiptForm [data-receipt-item]').fill('2');
-  await page.locator('#purchaseReceiptForm [name="supplierDocumentNumber"]').fill('E2E-GRN-1');
-  await page.getByRole('button', { name: 'Receive selected quantities' }).click();
-  await expect(purchaseRow).toContainText('partially received');
-
-  await purchaseRow.getByRole('button', { name: 'Receive' }).click();
-  await expect(page.locator('#purchaseReceiptForm [data-receipt-item]')).toHaveValue('1');
-  await page.locator('#purchaseReceiptForm [name="supplierDocumentNumber"]').fill('E2E-GRN-2');
-  await page.getByRole('button', { name: 'Receive selected quantities' }).click();
-  await expect(purchaseRow).toContainText('received');
-  await expect(page.locator('#medicinesTable')).toContainText('123 units');
-
-  await page.locator('#pharmacy [data-pharmacy-tab="reports"]').click();
-  await page.locator('#pharmacyReports [data-pharmacy-report-print="purchases"]').click();
-  await expect(page.locator('#printRoot')).toContainText('Purchase Register');
-  await expect(page.locator('#printRoot')).toContainText('E2E Medical Supplier');
-  await expect(page.locator('#printRoot')).toContainText('E2E-GRN-2');
-});
-
-test('staff-entered pharmacy orders follow fulfillment status without duplicating billing stock changes', async ({ page }) => {
-  await page.getByRole('link', { name: 'Pharmacy' }).click();
-  await page.locator('#pharmacy [data-pharmacy-tab="orders"]').click();
-  await page.getByRole('button', { name: '＋ Record order' }).click();
-  await expect(page.locator('#pharmacyOrderModal')).toContainText('Stock is not reserved or deducted');
-  await page.locator('#pharmacyOrderForm [name="patientId"]').selectOption('patient-demo-1');
-  await page.locator('#pharmacyOrderForm [name="channel"]').selectOption('WEBSITE');
-  await page.locator('#pharmacyOrderLines .purchase-line-medicine').selectOption('medicine-demo-1');
-  await page.locator('#pharmacyOrderLines .purchase-line-quantity').fill('2');
-  await page.getByRole('button', { name: 'Record order', exact: true }).click();
-
-  const orderRow = page.locator('#pharmacyOrdersTable tr', { hasText: 'PH-000001' });
-  await expect(orderRow).toContainText('Aisha Nair');
-  await expect(orderRow).toContainText('WEBSITE');
-  await orderRow.getByRole('button', { name: 'Confirm' }).click();
-  await orderRow.getByRole('button', { name: 'Mark ready' }).click();
-  await orderRow.getByRole('button', { name: 'Complete' }).click();
-  await expect(orderRow).toContainText('completed');
-  const stock = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    return saved.medicines.find((medicine: { id: string }) => medicine.id === 'medicine-demo-1')?.quantity;
-  });
-  expect(stock).toBe(120);
-});
-
-test('queue-linked nursing intake and manual inpatient encounter workflows work', async ({ page }) => {
-  await page.goto('/#appointments');
-  await page.getByRole('button', { name: '＋ Walk-in check-in' }).click();
-  await page.locator('#checkInPatient').selectOption('patient-demo-2');
-  await page.locator('#checkInDoctor').selectOption({ label: 'Dr. Meera Nair' });
-  await page.locator('#checkInForm [name="reason"]').fill('E2E intake and doctor handoff');
-  await page.getByRole('button', { name: 'Save vitals & assign to doctor' }).click();
-
-  const queueRow = page.locator('#patientQueueTable tr', { hasText: 'Rohan Mehta' });
-  await queueRow.getByRole('button', { name: 'Record intake' }).click();
-  await page.locator('#nurseIntakeForm [name="chiefComplaint"]').fill('Headache and fever');
-  await page.locator('#nurseIntakeForm [name="allergyStatus"]').selectOption('CONFIRMED_NONE');
-  await page.locator('#nurseIntakeForm [name="medicationsReviewed"]').selectOption('true');
-  await page.locator('#nurseIntakeForm [name="weightKg"]').fill('70');
-  await page.locator('#nurseIntakeForm [name="heightCm"]').fill('175');
-  await expect(page.locator('#nurseIntakeForm [name="bmi"]')).toHaveValue('22.86');
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(queueRow).toContainText('Intake in progress');
-
-  await queueRow.getByRole('button', { name: 'Resume intake' }).click();
-  await expect(page.locator('#nurseIntakeForm [name="chiefComplaint"]')).toHaveValue('Headache and fever');
-  await page.getByRole('button', { name: 'Send to doctor' }).click();
-  await expect(queueRow).toContainText('Ready for doctor');
-
-  await page.getByRole('link', { name: 'Doctor workspace' }).click();
-  const handoff = page.locator('#doctorWorkspacePatient #nurseHandoffDetails');
-  await expect(handoff).toContainText('Headache and fever');
-  await handoff.getByRole('button', { name: 'Mark intake reviewed' }).click();
-  await expect(queueRow).toContainText('Reviewed by doctor');
-
-  await page.getByRole('link', { name: /Patients/ }).click();
-  const patientRow = page.locator('#patientsTable tr', { hasText: 'Rohan Mehta' });
-  await patientRow.getByRole('button', { name: 'Visits' }).click();
-  await page.getByRole('button', { name: '＋ Add OPD / IPD visit' }).click();
-  await page.locator('#patientEncounterForm [name="encounterType"]').selectOption('IPD');
-  await page.locator('#patientEncounterForm [name="visitDate"]').fill(await page.evaluate(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  }));
-  await page.locator('#patientEncounterForm [name="doctorName"]').fill('Dr. E2E Inpatient');
-  await page.locator('#patientEncounterForm [name="admittedAt"]').fill('2026-11-27T09:00');
-  await page.locator('#patientEncounterForm [name="ward"]').fill('E2E Ward');
-  await page.locator('#patientEncounterForm [name="bed"]').fill('E2E-01');
-  await page.locator('#patientEncounterForm [name="diagnosis"]').fill('E2E inpatient record');
-  await page.getByRole('button', { name: 'Save doctor visit' }).click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('E2E inpatient record');
-  const discharge = page.locator('#patientRecordsHistory [data-discharge-record]');
-  await expect(discharge).toBeVisible();
-  page.once('dialog', (dialog) => dialog.accept());
-  await discharge.click();
-  await expect(page.locator('#patientRecordsHistory')).toContainText('Closed');
-});
-
-test('prescription list opens the matching patient and medicines in pharmacy checkout', async ({ page }) => {
-  for (const appPath of ['/index.html', '/apps/web/public/prototype/index.html']) {
-    await page.goto(appPath);
-    await page.getByRole('link', { name: /Prescriptions/ }).click();
-    const prescriptionRow = page.locator('#prescriptionsTable tr', { hasText: 'Aisha Nair' })
-      .filter({ hasText: 'Paracetamol 500 mg' });
-    await expect(prescriptionRow).toBeVisible();
-    await expect(prescriptionRow.getByRole('button', { name: 'Bill' })).toBeVisible();
-
-    await prescriptionRow.getByRole('button', { name: 'View' }).click();
-    await expect(page.locator('#prescriptionDetailsModal')).toContainText('Paracetamol 500 mg');
-    await page.locator('#prescriptionDetailsModal [data-close-modal]').click();
-
-    await prescriptionRow.getByRole('button', { name: 'Bill' }).click();
-    await expect(page.locator('#pharmacyPosPatientSummary')).toContainText('Aisha Nair');
-    await expect(page.locator('#pharmacyPosItemsTable')).toContainText('Paracetamol 500 mg');
-    await expect(page.locator('#pharmacyPosCollect')).toBeEnabled();
-  }
-});
-
-test('collecting a prescription bill creates the patient invoice and decrements stock', async ({ page }) => {
+test('the registration route opens invitation-only staff setup', async ({ page }) => {
+  await mockUnauthenticatedClinicApi(page);
   await page.goto('/index.html');
-  await page.getByRole('link', { name: 'Pharmacy' }).click();
-  await page.locator('#pharmacy [data-pharmacy-tab="inventory"]').first().click();
-  const stockRow = page.locator('#medicinesTable tr', { hasText: 'Paracetamol 500 mg' });
-  const stockBeforeText = await stockRow.innerText();
-  const stockBefore = Number(/(\d+) units/.exec(stockBeforeText)?.[1]);
-  expect(Number.isFinite(stockBefore)).toBe(true);
+  await expect(page.locator('#cskLoginGateForm')).toBeVisible();
+  await page.locator('#cskLoginGateRegister').click();
 
-  await page.getByRole('link', { name: /Prescriptions/ }).click();
-  const prescriptionRow = page.locator('#prescriptionsTable tr', { hasText: 'Aisha Nair' })
-    .filter({ hasText: 'Paracetamol 500 mg' });
-  await prescriptionRow.getByRole('button', { name: 'Bill' }).click();
-  await page.locator('[data-pos-payment="UPI"]').click();
-  await page.locator('#pharmacyPosCollect').click();
+  await expect(page.locator('#invitationMessage')).toContainText('missing its token');
+  await expect(page.locator('#invitationForm')).toBeHidden();
+  await expect(page.locator('#cskLoginGateForm')).toHaveCount(0);
+});
 
-  await expect(page.locator('#billing')).toHaveClass(/active/);
-  await expect(page.locator('#invoicesTable')).toContainText('Aisha Nair');
-  const result = await page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('csk-clinic-management-v1') || '{}');
-    const prescription = saved.patientRecords.find((record: { id: string }) => record.id === 'visit-demo-1')
-      ?.prescriptionItems?.find((item: { id: string }) => item.id === 'prescription-demo-1');
-    const invoice = [...(saved.invoices || [])].reverse().find((item: { encounterId: string; items: Array<{ medicineId: string }> }) =>
-      item.encounterId === 'visit-demo-1' && item.items.some((line) => line.medicineId === 'medicine-demo-1')
-    );
-    return {
-      billedQuantity: prescription?.billedQuantity,
-      invoiceMethod: invoice?.paymentMethod,
-      invoiceItemQuantity: invoice?.items.find((line: { medicineId: string }) => line.medicineId === 'medicine-demo-1')?.quantity,
-      remainingStock: saved.medicines.find((medicine: { id: string }) => medicine.id === 'medicine-demo-1')?.quantity,
-    };
+test('the registration route preserves a one-time invitation token', async ({ page }) => {
+  let submittedToken = '';
+  await page.route('**/api/staff/invitations/complete', async (route) => {
+    const body = route.request().postDataJSON() as { token?: string; password?: string };
+    submittedToken = body.token || '';
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true }),
+    });
   });
-  expect(result.billedQuantity).toBe(6);
-  expect(result.invoiceMethod).toBe('UPI');
-  expect(result.invoiceItemQuantity).toBe(4);
-  expect(result.remainingStock).toBe(stockBefore - 4);
 
-  await page.locator('#printRoot [data-close-print-preview]').click();
-  await page.getByRole('link', { name: /Prescriptions/ }).click();
-  const billedPrescription = page.locator('#prescriptionsTable tr', { hasText: 'Aisha Nair' })
-    .filter({ hasText: 'Paracetamol 500 mg' });
-  await expect(billedPrescription.getByRole('button', { name: 'Bill' })).toHaveCount(0);
+  await page.goto('/register?token=e2e-invitation-token');
+  await page.locator('#password').fill('E2eInvitationPassword123!');
+  await page.locator('#confirmPassword').fill('MismatchedInvitationPassword123!');
+  await page.locator('#invitationForm button').click();
+  await expect(page.locator('#invitationMessage')).toHaveText('The passwords do not match.');
+  expect(submittedToken).toBe('');
+
+  await page.locator('#confirmPassword').fill('E2eInvitationPassword123!');
+  await page.locator('#invitationForm button').click();
+
+  await expect(page.locator('#invitationMessage')).toContainText('Your staff account is active');
+  expect(submittedToken).toBe('e2e-invitation-token');
 });

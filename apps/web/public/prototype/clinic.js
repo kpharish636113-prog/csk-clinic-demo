@@ -8668,10 +8668,32 @@
   const PRESCRIPTION_PRINT_LAYOUT_KEY = 'cskClinicPrescriptionPrintCalibration';
   const PRESCRIPTION_PRINT_PROFILES_KEY = 'cskClinicPrescriptionPrintProfiles';
   const PRESCRIPTION_ACTIVE_PROFILE_KEY = 'cskClinicPrescriptionActivePrintProfile';
-  const PRESCRIPTION_PRINT_CALIBRATION_VERSION = 3;
+  const PRESCRIPTION_PRINT_PREVIOUS_LAYOUT_KEY = 'cskClinicPrescriptionPreviousPrintCalibration';
+  const PRESCRIPTION_PRINT_CALIBRATION_VERSION = 4;
   const PRESCRIPTION_SHEET_WIDTH_MM = 215;
   const PRESCRIPTION_SHEET_HEIGHT_MM = 275;
   const PRESCRIPTION_FIELD_Y_MIGRATIONS = {
+    4: {
+      visitDateDay: -1.5,
+      visitDateMonth: -1.5,
+      visitDateYear: -1.5,
+      followUpDateDay: -1.5,
+      followUpDateMonth: -1.5,
+      followUpDateYear: -1.5,
+      patientName: -2,
+      patientAge: -1.5,
+      patientGender: -1.5,
+      vitalSystolic: -1.5,
+      vitalDiastolic: -1.5,
+      vitalPulse: -1,
+      vitalTemperature: -0.5,
+      knownCase1: -2,
+      knownCase2: -2,
+      knownCase3: -2,
+      investigation1: -2,
+      investigation2: -2,
+      referralDetails: -2,
+    },
     2: {
       visitDateDay: -12,
       visitDateMonth: -12,
@@ -8705,6 +8727,7 @@
     xMm,
     underlineYmm,
     baselineGapMm: 0.75,
+    lineHeight: 1.15,
     fontPt: 12,
     fontWeight: 500,
     maxWidthMm,
@@ -8715,30 +8738,30 @@
     ...options,
   });
   const DEFAULT_PRESCRIPTION_FIELD_LAYOUT = {
-    visitDateDay: createPrescriptionFieldLayout(24, 77, 9, { textAlign: 'center', adjustYmm: -12 }),
-    visitDateMonth: createPrescriptionFieldLayout(37, 77, 9, { textAlign: 'center', adjustYmm: -12 }),
-    visitDateYear: createPrescriptionFieldLayout(50, 77, 18, { textAlign: 'center', adjustYmm: -12 }),
-    followUpDateDay: createPrescriptionFieldLayout(155, 77, 9, { textAlign: 'center', adjustYmm: -10 }),
-    followUpDateMonth: createPrescriptionFieldLayout(168, 77, 9, { textAlign: 'center', adjustYmm: -10 }),
-    followUpDateYear: createPrescriptionFieldLayout(181, 77, 18, { textAlign: 'center', adjustYmm: -10 }),
-    patientName: createPrescriptionFieldLayout(25, 91, 48, { fontPt: 14, fontWeight: 700, maxLines: 2, adjustYmm: -11 }),
-    patientAge: createPrescriptionFieldLayout(30, 102, 14, { adjustYmm: -10 }),
-    patientGender: createPrescriptionFieldLayout(52, 102, 22, { adjustYmm: -10 }),
-    vitalSystolic: createPrescriptionFieldLayout(36, 120, 12, { textAlign: 'center', adjustYmm: -10 }),
-    vitalDiastolic: createPrescriptionFieldLayout(50, 120, 12, { textAlign: 'center', adjustYmm: -10 }),
-    vitalPulse: createPrescriptionFieldLayout(36, 129, 25, { adjustYmm: -10 }),
-    vitalTemperature: createPrescriptionFieldLayout(36, 138, 18, { adjustYmm: -10 }),
-    vitalSpo2: createPrescriptionFieldLayout(36, 147, 18, { adjustYmm: -10 }),
-    vitalCbg: createPrescriptionFieldLayout(36, 157, 22, { adjustYmm: -10 }),
-    vitalHeight: createPrescriptionFieldLayout(36, 166, 22, { adjustYmm: -10 }),
-    vitalWeight: createPrescriptionFieldLayout(36, 175, 22, { adjustYmm: -10 }),
-    vitalBmi: createPrescriptionFieldLayout(36, 184, 22, { adjustYmm: -10 }),
-    knownCase1: createPrescriptionFieldLayout(9, 196, 66, { fontPt: 11, adjustYmm: -3 }),
-    knownCase2: createPrescriptionFieldLayout(9, 202, 66, { fontPt: 11, adjustYmm: -3 }),
-    knownCase3: createPrescriptionFieldLayout(9, 207, 66, { fontPt: 11, adjustYmm: -3 }),
-    investigation1: createPrescriptionFieldLayout(9, 222, 66, { fontPt: 11, adjustYmm: -3 }),
-    investigation2: createPrescriptionFieldLayout(9, 228, 66, { fontPt: 11, adjustYmm: -3 }),
-    referralDetails: createPrescriptionFieldLayout(10, 249, 66, { fontPt: 11, maxLines: 1, adjustYmm: -3.5 }),
+    visitDateDay: createPrescriptionFieldLayout(24, 77, 9, { textAlign: 'center', fontPt: 11, adjustYmm: -13.5 }),
+    visitDateMonth: createPrescriptionFieldLayout(37, 77, 9, { textAlign: 'center', fontPt: 11, adjustYmm: -13.5 }),
+    visitDateYear: createPrescriptionFieldLayout(50, 77, 18, { textAlign: 'center', fontPt: 11, adjustYmm: -13.5 }),
+    followUpDateDay: createPrescriptionFieldLayout(155, 77, 9, { textAlign: 'center', fontPt: 11, adjustYmm: -11.5 }),
+    followUpDateMonth: createPrescriptionFieldLayout(168, 77, 9, { textAlign: 'center', fontPt: 11, adjustYmm: -11.5 }),
+    followUpDateYear: createPrescriptionFieldLayout(181, 77, 18, { textAlign: 'center', fontPt: 11, adjustYmm: -11.5 }),
+    patientName: createPrescriptionFieldLayout(25, 91, 48, { fontPt: 13, fontWeight: 700, maxLines: 2, adjustYmm: -13 }),
+    patientAge: createPrescriptionFieldLayout(30, 102, 14, { fontPt: 11, adjustYmm: -11.5 }),
+    patientGender: createPrescriptionFieldLayout(52, 102, 22, { fontPt: 11, adjustYmm: -11.5 }),
+    vitalSystolic: createPrescriptionFieldLayout(36, 120, 12, { fontPt: 11, textAlign: 'center', adjustYmm: -11.5 }),
+    vitalDiastolic: createPrescriptionFieldLayout(50, 120, 12, { fontPt: 11, textAlign: 'center', adjustYmm: -11.5 }),
+    vitalPulse: createPrescriptionFieldLayout(36, 129, 25, { fontPt: 11, adjustYmm: -11 }),
+    vitalTemperature: createPrescriptionFieldLayout(36, 138, 18, { fontPt: 11, adjustYmm: -10.5 }),
+    vitalSpo2: createPrescriptionFieldLayout(36, 147, 18, { fontPt: 11, adjustYmm: -10 }),
+    vitalCbg: createPrescriptionFieldLayout(36, 157, 22, { fontPt: 11, adjustYmm: -10 }),
+    vitalHeight: createPrescriptionFieldLayout(36, 166, 22, { fontPt: 11, adjustYmm: -10 }),
+    vitalWeight: createPrescriptionFieldLayout(36, 175, 22, { fontPt: 11, adjustYmm: -10 }),
+    vitalBmi: createPrescriptionFieldLayout(36, 184, 22, { fontPt: 11, adjustYmm: -10 }),
+    knownCase1: createPrescriptionFieldLayout(9, 196, 66, { fontPt: 11, lineHeight: 1.15, adjustYmm: -5 }),
+    knownCase2: createPrescriptionFieldLayout(9, 202, 66, { fontPt: 11, lineHeight: 1.15, adjustYmm: -5 }),
+    knownCase3: createPrescriptionFieldLayout(9, 207, 66, { fontPt: 11, lineHeight: 1.15, adjustYmm: -5 }),
+    investigation1: createPrescriptionFieldLayout(9, 222, 66, { fontPt: 11, lineHeight: 1.15, adjustYmm: -5 }),
+    investigation2: createPrescriptionFieldLayout(9, 228, 66, { fontPt: 11, lineHeight: 1.15, adjustYmm: -5 }),
+    referralDetails: createPrescriptionFieldLayout(10, 249, 66, { fontPt: 11, lineHeight: 1.15, maxLines: 1, adjustYmm: -5.5 }),
   };
   const DEFAULT_PRESCRIPTION_PRINT_LAYOUT = {
     calibrationVersion: PRESCRIPTION_PRINT_CALIBRATION_VERSION,
@@ -8857,6 +8880,7 @@
         xMm: [0, PRESCRIPTION_SHEET_WIDTH_MM],
         underlineYmm: [0, PRESCRIPTION_SHEET_HEIGHT_MM],
         baselineGapMm: [0, 5],
+        lineHeight: [1, 2],
         fontPt: [8, 18],
         fontWeight: [400, 700],
         maxWidthMm: [1, PRESCRIPTION_SHEET_WIDTH_MM],
@@ -8997,7 +9021,8 @@
         const field = layout.fields[element.dataset.layoutField];
         if (!field) return;
         const fontHeightMm = field.fontPt * 25.4 / 72;
-        const lineHeightMm = fontHeightMm * 1.15;
+        const lineHeightRatio = Number.isFinite(field.lineHeight) ? field.lineHeight : 1.15;
+        const lineHeightMm = fontHeightMm * lineHeightRatio;
         const heightMm = lineHeightMm * field.maxLines;
         const underlineYmm = mapY(field.underlineYmm + field.adjustYmm);
         const fontHeightPx = field.fontPt * 96 / 72;
@@ -9006,6 +9031,7 @@
         element.style.height = `${heightMm}mm`;
         element.style.fontSize = `${field.fontPt}pt`;
         element.style.fontWeight = String(field.fontWeight);
+        element.style.lineHeight = String(lineHeightRatio);
         element.style.textAlign = field.textAlign;
         element.style.top = `${underlineYmm - field.baselineGapMm * yScale - heightMm}mm`;
         const content = element.querySelector('.data-field-content');
@@ -9040,7 +9066,7 @@
           ?? metrics?.actualBoundingBoxAscent
           ?? fontHeightPx * 0.8;
         const visibleDescentPx = metrics?.actualBoundingBoxDescent ?? fontHeightPx * 0.2;
-        const lineHeightPx = fontHeightPx * 1.15;
+        const lineHeightPx = fontHeightPx * (Number.isFinite(field.lineHeight) ? field.lineHeight : 1.15);
         const baselineOffsetPx = Math.max(0, lineHeightPx - fontHeightPx) / 2 + fontAscentPx;
         const inkBottomFromLineBoxBottomMm = (baselineOffsetPx + visibleDescentPx - lineHeightPx) * 25.4 / 96;
         element.style.top = `${underlineYmm - field.baselineGapMm * yScale - heightMm - inkBottomFromLineBoxBottomMm}mm`;
@@ -9223,7 +9249,7 @@
       .prescription-preview .rx-plain-entry{margin:0;padding:var(--rx-row-gap-mm,1mm) 0;color:var(--rx-ink-color,#000);font-size:11pt;line-height:1.15;overflow-wrap:anywhere}
       .prescription-preview .rx-continuation-label{position:absolute;right:6mm;top:7mm;color:#000;font-size:8pt}
       @media print{
-        html,body{width:215mm!important;margin:0!important;padding:0!important}
+        html,body{width:215mm!important;height:275mm!important;margin:0!important;padding:0!important}
         body{background:transparent!important}
         .prescription-preview{width:215mm!important;margin:0!important;padding:0!important;transform:none!important}
         .prescription-preview .prescription-page,.prescription-preview .print-sheet{position:relative;width:215mm;height:275mm;margin:0;padding:0;border:0;overflow:hidden;transform:none!important;background:transparent;print-color-adjust:exact;-webkit-print-color-adjust:exact}
@@ -9605,6 +9631,7 @@
       ['<tr data-rx-print-group><td>1</td><td>SAMPLE INJECTION / SAMPLE STRENGTH - ALIGNMENT ONLY</td><td>SAMPLE DOSE UNIT</td><td>Other</td><td>SAMPLE</td><td>N/A</td></tr>'],
     );
     const testPageMarkup = `<article class="prescription-page print-sheet" aria-label="Alignment test page">
+      <img class="template-image template-layer" src="${escapeHtml(templateUrl)}" alt="CSK Clinic original prescription sheet" loading="eager" decoding="sync" />
       ${testFieldsMarkup}
       <span class="diagnosis-field print-field">Test diagnosis - ALIGNMENT ONLY</span>
       <div class="rx-flow">${testMedicineTable}${testInjectionTable}${plainSection('', ['Test additional advice', 'Test dietary advice', 'Test in-clinic instruction'])}</div>
@@ -9645,11 +9672,11 @@
     const fieldCalibrationMarkup = Object.entries(printLayout.fields).map(([fieldId, field]) =>
       `<tr data-field-calibration="${fieldId}">
         <th scope="row">${fieldDisplayName(fieldId)}</th>
-        ${['xMm', 'underlineYmm', 'adjustXmm', 'adjustYmm', 'baselineGapMm', 'fontPt', 'maxWidthMm', 'maxLines'].map((setting) => {
+        ${['xMm', 'underlineYmm', 'adjustXmm', 'adjustYmm', 'baselineGapMm', 'lineHeight', 'fontPt', 'maxWidthMm', 'maxLines'].map((setting) => {
           const value = field[setting];
           const min = setting.startsWith('adjust') ? -20 : 0;
           const max = setting === 'fontPt' ? 18 : setting === 'maxWidthMm' ? 215 : setting === 'maxLines' ? 3 : 275;
-          const step = setting === 'maxLines' ? 1 : 0.1;
+          const step = setting === 'maxLines' ? 1 : setting === 'lineHeight' ? 0.05 : 0.25;
           return `<td><input type="number" data-field-id="${fieldId}" data-field-setting="${setting}" min="${min || (setting === 'maxLines' ? 1 : 0)}" max="${max}" step="${step}" value="${value}" aria-label="${fieldDisplayName(fieldId)} ${fieldDisplayName(setting)}" /></td>`;
         }).join('')}
         <td><select data-field-id="${fieldId}" data-field-setting="textAlign" aria-label="${fieldDisplayName(fieldId)} alignment">
@@ -9722,7 +9749,7 @@
             <label>Medicine column widths (%)<input type="text" data-layout-key="medicineColumns" value="${printLayout.medicineColumns.join(',')}" /></label>
             <label>Injection column widths (%)<input type="text" data-layout-key="injectionColumns" value="${printLayout.injectionColumns.join(',')}" /></label>
             <label>Adjustment step<select id="calibrationStep">
-              <option value="0.1">0.1 mm</option>
+              <option value="0.25">0.25 mm</option>
               <option value="0.5">0.5 mm</option>
               <option value="1">1 mm</option>
             </select></label>
@@ -9730,12 +9757,13 @@
           <details class="print-field-calibration">
             <summary>Patient field alignment (X/Y, baseline and font)</summary>
             <table>
-              <thead><tr><th>Field</th><th>X mm</th><th>Underline Y mm</th><th>Adjust X</th><th>Adjust Y</th><th>Baseline gap</th><th>Font pt</th><th>Width mm</th><th>Lines</th><th>Align</th><th>Weight</th><th>Current X/Y mm</th><th>Position controls</th></tr></thead>
+              <thead><tr><th>Field</th><th>X mm</th><th>Underline Y mm</th><th>Adjust X</th><th>Adjust Y</th><th>Baseline gap</th><th>Line height</th><th>Font pt</th><th>Width mm</th><th>Lines</th><th>Align</th><th>Weight</th><th>Current X/Y mm</th><th>Position controls</th></tr></thead>
               <tbody id="printFieldCalibrationBody">${fieldCalibrationMarkup}</tbody>
             </table>
           </details>
           <div class="print-toolbar">
             <button type="button" id="saveCalibration">Save Calibration</button>
+            <button type="button" id="restorePreviousCalibration">Restore Previous Calibration</button>
             <button type="button" id="resetCalibration">Reset Calibration</button>
           </div>
         </details>
@@ -9907,6 +9935,7 @@
     });
     popup.document.getElementById('saveCalibration').addEventListener('click', () => {
       try {
+        localStorage.setItem(PRESCRIPTION_PRINT_PREVIOUS_LAYOUT_KEY, JSON.stringify(printLayout));
         printLayout = readCalibrationInputs();
         localStorage.setItem(PRESCRIPTION_PRINT_LAYOUT_KEY, JSON.stringify(printLayout));
         if (activeProfileName) {
@@ -9966,6 +9995,7 @@
       refreshPreviewLayout();
     });
     popup.document.getElementById('resetCalibration').addEventListener('click', () => {
+      localStorage.setItem(PRESCRIPTION_PRINT_PREVIOUS_LAYOUT_KEY, JSON.stringify(printLayout));
       printLayout = cloneDefaultPrescriptionPrintLayout();
       activeProfileName = '';
       localStorage.removeItem(PRESCRIPTION_PRINT_LAYOUT_KEY);
@@ -9974,6 +10004,20 @@
       refreshCalibrationControls();
       refreshPreviewLayout();
       showToast('Prescription calibration reset to the 215 x 275 mm defaults.');
+    });
+    popup.document.getElementById('restorePreviousCalibration').addEventListener('click', () => {
+      try {
+        const previous = JSON.parse(localStorage.getItem(PRESCRIPTION_PRINT_PREVIOUS_LAYOUT_KEY) || 'null');
+        if (!previous) throw new Error('There is no previous saved prescription calibration.');
+        printLayout = validatePrescriptionPrintLayout(previous);
+        localStorage.setItem(PRESCRIPTION_PRINT_LAYOUT_KEY, JSON.stringify(printLayout));
+        refreshCalibrationControls();
+        refreshPreviewLayout();
+        showToast('Previous prescription calibration restored.');
+      } catch (error) {
+        warning.hidden = false;
+        warning.textContent = error.message || 'Unable to restore the previous prescription calibration.';
+      }
     });
     popup.document.getElementById('testPrintPrescription').addEventListener('click', () => {
       try {
