@@ -4756,6 +4756,7 @@
     const databaseRelevant = Array.isArray(databaseClinicalTemplates)
       ? databaseClinicalTemplates
         .filter((template) => String(template.diagnosis || '').toLocaleLowerCase() === selectedDiagnosis.toLocaleLowerCase())
+        .filter((template) => ['APPROVED', 'ACTIVE'].includes(template.status))
         .map((template) => ({
           id: template.id,
           name: template.name,
@@ -4775,10 +4776,17 @@
           sourceRowReferences: template.sourceRow ? [`${template.sourceSheet || 'Master'}: row ${template.sourceRow}`] : [],
         }))
       : [];
-    const relevantSource = databaseRelevant.length ? databaseRelevant : DOCTOR_CLINICAL_TEMPLATES;
-    const relevant = relevantSource.filter((template) =>
+    const hardcodedRelevant = DOCTOR_CLINICAL_TEMPLATES.filter((template) =>
       template.diagnosisName?.toLocaleLowerCase() === selectedDiagnosis.toLocaleLowerCase()
     );
+    const relevantById = new Map();
+    [...hardcodedRelevant, ...databaseRelevant].forEach((template) => {
+      if (template?.id) {
+        const key = `${String(template.diagnosisName || template.diagnosis || '').toLocaleLowerCase()}|${String(template.name || '').toLocaleLowerCase()}`;
+        relevantById.set(key, template);
+      }
+    });
+    const relevant = [...relevantById.values()];
     const favorites = getDoctorTemplateFavoriteIds();
     const favoriteTemplates = favorites
       .map((id) => relevant.find((template) => template.id === id))
@@ -4998,17 +5006,13 @@
     setField('advice', template.advice);
     setField('dietaryAdvice', template.dietaryAdvice);
     setField('followUpInstructions', template.followUpInstructions);
-    const statusButton = document.querySelector('[data-clinical-menu="diagnosisStatus"]');
-    if (statusButton && statusButton.textContent.trim() === 'Provisional') {
-      statusButton.textContent = template.status;
-    }
     if (template.followUpDays && !form.elements.namedItem('nextVisitDate').value) {
       const date = new Date(today);
       date.setDate(date.getDate() + template.followUpDays);
       form.elements.namedItem('nextVisitDate').value = dateKey(date);
     }
     const symptomBase = document.querySelector('.clinical-symptom-row');
-    if (symptomBase && template.symptoms.length) {
+    if (symptomBase && Array.isArray(template.symptoms) && template.symptoms.length) {
       [...document.querySelectorAll('.clinical-symptom-row')].slice(1).forEach((row) => row.remove());
       let previousRow = symptomBase;
       template.symptoms.forEach((entry, index) => {
@@ -5035,11 +5039,16 @@
       const durationMatch = /^(\d+)/.exec(String(item.durationText || item.durationDays || '').trim());
       const durationDays = item.durationDays || (durationMatch ? Number(durationMatch[1]) : null);
       const frequency = item.frequency || item.dosageFrequency || (/^[\d-]+$/.test(String(item.dosage || '').trim()) ? item.dosage : '');
+      const dose = item.quantity && /^\d/.test(String(item.quantity).trim())
+        ? item.quantity
+        : item.dosage && !/^[\d-]+(?:-[\d-]+)*$/.test(String(item.dosage).trim())
+          ? item.dosage
+          : '';
       addPrescriptionMedicationRow('tablets', {
         ...(inventory ? { medicineId: inventory.id } : {}),
         name: item.name,
         genericName: item.name,
-        dosage: item.dosage || item.quantity || '',
+        dosage: dose,
         frequency,
         durationDays,
         instructions: item.instructions,
@@ -5070,7 +5079,7 @@
       instructions: item.instructions,
     }));
     updateConditionalPrescriptionSections();
-    template.investigations.forEach((item) => addPrescriptionInvestigationRow(item));
+    (template.investigations || []).forEach((item) => addPrescriptionInvestigationRow(item));
     const medicineCount = document.querySelectorAll('[data-rx-rows="tablets"] .rx-medication-row').length;
     const injectionCount = document.querySelectorAll('[data-rx-rows="injections"] .rx-medication-row').length;
     const summary = document.getElementById('doctorAppliedTemplateSummary');
